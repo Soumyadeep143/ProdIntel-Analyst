@@ -72,6 +72,16 @@ async function request(path, { method = 'GET', body, params, timeout = 60000 } =
 }
 
 export const api = {
+  collections: () => request('/api/collections'),
+  createCollection: (body) => request('/api/collections', { method: 'POST', body }),
+  collection: (id) => request(`/api/collections/${encodeURIComponent(id)}`),
+  deleteCollection: (id) => request(`/api/collections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  addToCollection: (collectionId, documentId) =>
+    request(`/api/collections/${encodeURIComponent(collectionId)}/documents/${encodeURIComponent(documentId)}`,
+      { method: 'POST' }),
+  removeFromCollection: (collectionId, documentId) =>
+    request(`/api/collections/${encodeURIComponent(collectionId)}/documents/${encodeURIComponent(documentId)}`,
+      { method: 'DELETE' }),
   health: (probe = false) => request('/api/health', { params: probe ? { probe: 'true' } : undefined, timeout: 30000 }),
   systemInfo: () => request('/api/system/info'),
   models: (refresh = false) => request('/api/models', { params: refresh ? { refresh: 'true' } : undefined, timeout: 20000 }),
