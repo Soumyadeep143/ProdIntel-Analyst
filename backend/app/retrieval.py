@@ -158,10 +158,15 @@ class Retriever:
 
 
 def context_block(citations: list[dict]) -> str:
+    """Render evidence so the bracket itself is the citable document id.
+
+    Numbered brackets invite "[3]" citations that mean nothing to a reader, so the
+    label the model copies is the id it should quote.
+    """
     lines = []
-    for index, citation in enumerate(citations, start=1):
+    for citation in citations:
         lines.append(
-            f"[{index}] id={citation['id']} | type={citation['source_type']} | "
-            f"title={citation['title']}\n{citation['snippet']}"
+            f"[{citation['id']}] ({citation['source_type']}) {citation['title']}\n"
+            f"{citation['snippet']}"
         )
     return "\n\n".join(lines)

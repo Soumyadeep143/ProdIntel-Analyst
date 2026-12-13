@@ -199,7 +199,13 @@ class LLMClient:
                            "detail": "Set GROQ_API_KEY to enable answers."})
             return report
         if not probe and self._resolved:
-            report.update({"status": "ok", "resolved_model": self._resolved})
+            cached = [m for m in self._models if self._is_chat_model(m)]
+            report.update({
+                "status": "ok",
+                "resolved_model": self._resolved,
+                "models_available": len(self._models) or None,
+                "chat_models": cached[:12],
+            })
             return report
         try:
             models = self.list_models(force=probe)

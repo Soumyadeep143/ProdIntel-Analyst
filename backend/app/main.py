@@ -492,10 +492,11 @@ def ingest_jobs(limit: int = Query(default=10, ge=1, le=50)):
 
 # ---------------------------------------------------------------------- query
 ANSWER_SYSTEM = (
-    "You are a product intelligence analyst. Answer only from the numbered evidence provided. "
-    "Cite the document id in plain ASCII square brackets after each claim, for example [SUP-1055]. "
-    "Use the numbers in the evidence when it gives them. If the evidence does not answer the "
-    "question, say what is missing instead of guessing."
+    "You are a product intelligence analyst. Answer only from the evidence provided. Each passage "
+    "starts with its document id in square brackets, for example [SUP-1055]. Cite that id, copied "
+    "exactly, after each claim; never invent your own reference numbers. Use the figures the "
+    "evidence gives. If the evidence does not answer the question, say what is missing instead of "
+    "guessing."
 )
 
 
