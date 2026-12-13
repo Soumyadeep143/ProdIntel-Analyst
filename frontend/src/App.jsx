@@ -377,6 +377,7 @@ export default function App() {
         onOpenDocument={setDrawerDocId}
         notify={notify}
         onDeleted={() => setRefreshSignal((value) => value + 1)}
+        onReindexed={() => setRefreshSignal((value) => value + 1)}
       />
 
       <Toasts items={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))} />

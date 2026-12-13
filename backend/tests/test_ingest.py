@@ -201,3 +201,20 @@ def test_large_upload_is_queued_then_indexed_at_version_one(client, monkeypatch)
     assert document["status"] == "indexed"
     assert int(document["version"]) == 1, "the first successful index completes version 1"
     assert document["chunk_count"] >= 1
+
+
+def test_archive_and_restore_through_the_api(client):
+    listing = client.get("/api/documents", params={"limit": 1}).json()
+    doc_id = listing["items"][0]["id"]
+
+    archived = client.post(f"/api/documents/{doc_id}/archive")
+    assert archived.status_code == 200
+    assert archived.json()["status"] == "archived"
+    assert doc_id not in [item["id"] for item in client.get("/api/documents", params={"limit": 50}).json()["items"]]
+
+    restored = client.post(f"/api/documents/{doc_id}/archive", params={"archived": "false"})
+    assert restored.status_code == 200
+    assert restored.json()["status"] == "indexed"
+    assert doc_id in [item["id"] for item in client.get("/api/documents", params={"limit": 50}).json()["items"]]
+
+    assert client.post("/api/documents/not-a-doc/archive").status_code == 404

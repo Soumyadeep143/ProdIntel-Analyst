@@ -79,6 +79,8 @@ export const api = {
   documents: (params) => request('/api/documents', { params }),
   document: (id) => request(`/api/documents/${encodeURIComponent(id)}`),
   deleteDocument: (id) => request(`/api/documents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  setArchived: (id, archived = true) => request(`/api/documents/${encodeURIComponent(id)}/archive`, { method: 'POST', params: { archived: String(archived) } }),
+  reindexDocument: (id) => request(`/api/documents/${encodeURIComponent(id)}/reindex`, { method: 'POST', timeout: 90000 }),
   ingestJobs: (limit = 10) => request('/api/ingest/jobs', { params: { limit } }),
   reseedSample: () => request('/api/ingest', { method: 'POST', body: { mode: 'sample' }, timeout: 90000 }),
   query: (payload) => request('/api/query', { method: 'POST', body: payload, timeout: 90000 }),

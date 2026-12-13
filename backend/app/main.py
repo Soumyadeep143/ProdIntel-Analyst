@@ -363,6 +363,23 @@ def list_documents(
     )
 
 
+@app.post("/api/documents/{doc_id}/archive", tags=["Documents"], summary="Archive or restore one document")
+def archive_document(doc_id: str, archived: bool = Query(default=True)):
+    """Move a document in or out of the archive.
+
+    Archiving keeps the row and its chunks for audit but takes the document out of
+    the default listing and out of retrieval, so it cannot be cited by accident.
+    """
+    store = get_store()
+    existing = store.get_document(doc_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"No document with id {doc_id}.")
+    target = "archived" if archived else "indexed"
+    store.set_document_status(doc_id, target)
+    refreshed = store.get_document(doc_id)
+    return {"id": doc_id, "status": refreshed.get("status"), "version": refreshed.get("version")}
+
+
 @app.post("/api/documents/{doc_id}/reindex", tags=["Documents"], summary="Re-chunk and re-index one document")
 def reindex_document(doc_id: str):
     """Rebuild a document's chunks from its stored body.

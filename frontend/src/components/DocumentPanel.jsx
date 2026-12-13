@@ -6,11 +6,12 @@ import { dateTime, relativeTime, sourceLabel } from '../lib/format.js'
 
 // Document preview panel: metadata, the full text split at the exact chunk
 // boundaries the indexer used, and the documents this one is linked to.
-export default function DocumentPanel({ docId, onClose, onOpenDocument, notify, onDeleted }) {
+export default function DocumentPanel({ docId, onClose, onOpenDocument, notify, onDeleted, onReindexed }) {
   const [document, setDocument] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [deleting, setDeleting] = useState(false)
+  const [reindexing, setReindexing] = useState(false)
   const [showChunks, setShowChunks] = useState(false)
 
   useEffect(() => {
@@ -45,6 +46,37 @@ export default function DocumentPanel({ docId, onClose, onOpenDocument, notify, 
     }
   }
 
+  const reindex = async () => {
+    if (!document) return
+    setReindexing(true)
+    try {
+      const result = await api.reindexDocument(document.id)
+      notify(`Re-indexed ${document.id} to version ${result.version} (${result.chunks} chunks).`)
+      setDocument(await api.document(document.id))
+      onReindexed?.()
+    } catch (err) {
+      notify(err.message, 'error')
+    } finally {
+      setReindexing(false)
+    }
+  }
+
+  const toggleArchive = async () => {
+    if (!document) return
+    const next = document.status !== 'archived'
+    setReindexing(true)
+    try {
+      await api.setArchived(document.id, next)
+      notify(next ? `${document.id} archived; it leaves the listing and retrieval.` : `${document.id} restored to the index.`)
+      setDocument(await api.document(document.id))
+      onReindexed?.()
+    } catch (err) {
+      notify(err.message, 'error')
+    } finally {
+      setReindexing(false)
+    }
+  }
+
   const chunks = document?.chunks || []
 
   return (
@@ -56,9 +88,18 @@ export default function DocumentPanel({ docId, onClose, onOpenDocument, notify, 
         : 'Loading document'}
       onClose={onClose}
       actions={document ? (
-        <button type="button" className="btn btn-sm btn-danger" onClick={remove} disabled={deleting}>
-          <Icon name="trash" size={12} /> Delete
-        </button>
+        <>
+          <button type="button" className="btn btn-sm" onClick={toggleArchive} disabled={reindexing}>
+            <Icon name={document.status === 'archived' ? 'check' : 'clock'} size={12} />
+            {document.status === 'archived' ? 'Restore' : 'Archive'}
+          </button>
+          <button type="button" className="btn btn-sm" onClick={reindex} disabled={reindexing}>
+            <Icon name={reindexing ? 'loader' : 'refresh'} size={12} className={reindexing ? 'spin' : ''} /> Re-index
+          </button>
+          <button type="button" className="btn btn-sm btn-danger" onClick={remove} disabled={deleting}>
+            <Icon name="trash" size={12} /> Delete
+          </button>
+        </>
       ) : null}
     >
       {loading && !document ? (
