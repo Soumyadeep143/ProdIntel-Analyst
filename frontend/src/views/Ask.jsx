@@ -108,10 +108,13 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
     try {
       const payload = await api.savedSearches()
       setSaved(payload.items || [])
-    } catch {
+    } catch (err) {
+      // A swallowed failure here looks identical to "you have saved nothing", which is the
+      // quiet absence that costs an hour to debug. Say it out loud instead.
       setSaved([])
+      notify(`Saved searches could not be loaded: ${err.message}`, 'error')
     }
-  }, [])
+  }, [notify])
 
   useEffect(() => { loadSaved() }, [loadSaved])
 
@@ -119,10 +122,11 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
     try {
       const payload = await api.savedEvidence()
       setPinned(payload.items || [])
-    } catch {
+    } catch (err) {
       setPinned([])
+      notify(`Saved evidence could not be loaded: ${err.message}`, 'error')
     }
-  }, [])
+  }, [notify])
 
   useEffect(() => { loadPinned() }, [loadPinned])
 
@@ -136,17 +140,25 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
         const tags = [...new Set(items.flatMap((doc) => (doc.tags || []).map((tag) => String(tag).trim()).filter(Boolean)))].sort()
         setFacets({ authors, tags })
       })
-      .catch(() => { if (!cancelled) setFacets({ authors: [], tags: [] }) })
+      .catch((err) => {
+        if (cancelled) return
+        setFacets({ authors: [], tags: [] })
+        notify(`Author and tag filters are unavailable: ${err.message}`, 'error')
+      })
     return () => { cancelled = true }
-  }, [])
+  }, [notify])
 
   useEffect(() => {
     let cancelled = false
     api.collections()
       .then((payload) => { if (!cancelled) setCollections(payload.items || []) })
-      .catch(() => { if (!cancelled) setCollections([]) })
+      .catch((err) => {
+        if (cancelled) return
+        setCollections([])
+        notify(`Collections could not be loaded: ${err.message}`, 'error')
+      })
     return () => { cancelled = true }
-  }, [])
+  }, [notify])
 
   const saveCurrent = useCallback(async () => {
     const text = input.trim()
