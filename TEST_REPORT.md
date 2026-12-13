@@ -38,10 +38,15 @@ dist/assets/react.js             181.9 kB │ gzip: 57.2 kB
 
 ## Backend
 
-The repository carries 27 pytest tests (`backend/tests`) covering health, ingest, retrieval, query,
-research, analytics and the Postgres store. **They were not re-run in this pass**: this environment has no
-Python dependencies installed and installing them was out of the time budget. No backend file was
-modified, so the suite's previous state stands unchanged rather than verified. That is the honest status.
+Command: `cd backend && python3 -m pytest -q` on 13 Dec 2026.
+
+```
+46 passed, 6 skipped
+```
+
+The six skips are the Postgres-store tests: they need a live Postgres URL, so they stay skipped rather than
+being reported as passing. The suite covers health, ingest, retrieval, query, research, analytics, the
+lifecycle and versioning rules, the store parity guard, the limits middleware and the upload cap.
 
 ## Live integration checks (curl, 13 Dec 2026)
 
@@ -53,6 +58,11 @@ modified, so the suite's previous state stands unchanged rather than verified. T
 | `GET /api/stats` | 200, real per-document citation counts and latency percentiles |
 | `GET /api/documents` | 200, 21 documents with previews and chunk counts |
 | `GET /api/documents/SUP-1042` | 200, body, chunks with char offsets, 3 linked documents |
+| `POST /api/documents/SUP-1042/archive` then `?archived=false` | `status: archived` (listing 21 to 20), then `indexed` (back to 21) |
+| `POST /api/documents/upload` (848 KB) then `GET` | `queued, version 1` in 2.2 s, then `indexed, version 1, 1400 chunks` |
+| Same bytes uploaded again | 409, duplicate rejected |
+| `DELETE` of both probe documents | 200 each, corpus back to 21 documents |
+| `GET /api/index/consistency` | `consistent: true`, 21 declared / 21 indexed, difference 0 |
 
 ## Browser workflow
 
@@ -112,7 +122,10 @@ The frame never invents a value. That is deliberate and is the portfolio standar
 
 ## Gaps
 
-- No Lighthouse run recorded yet (mobile or desktop).
-- Backend pytest suite not re-executed in this pass.
+- The twelve-viewport production audit and the cold/warm Lighthouse pair are not recorded yet: they are
+  waiting on a frontend deployment of the current commit. Lighthouse numbers in this report come from the
+  earlier deployed bundle and from a local build, both labelled as such.
 - No automated visual diff between the previous and current design; before/after screenshots exist but the
   comparison is manual.
+- Under a large background ingest the single free Render instance slows unrelated requests (measured: 60 s+
+  listing calls, two timeouts, during an 848 KB upload). No fix in scope.
