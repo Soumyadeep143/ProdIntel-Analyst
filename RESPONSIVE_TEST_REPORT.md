@@ -11,6 +11,51 @@ QA_VIEWS=overview,ask,knowledge QA_SETTLE_MS=1000 \
 The harness records a full-page screenshot per view and viewport, the horizontal overflow in CSS pixels,
 touch targets under 32px, and every console or page error. It exits non-zero on overflow or console errors.
 
+## The invisible-card fault, 13 Dec 22:10 IST
+
+Found by scrolling the whole page and re-measuring, which is now part of the audit.
+
+| Width | Hidden block | Document top | Height | Opacity after a full scroll |
+| --- | --- | --- | --- | --- |
+| 1366x768 | Corpus map card | 1307 px | 726 px | 0, transform translateY(14px) |
+| 390x844 | Corpus map card | 1895 px | 447 px | 0 |
+| 1366x768 | kpi grid | 681 px | 118 px | 0, and inside the first viewport |
+
+That is roughly a full viewport of dead space at 1366, where the corpus map should be. Two separate
+causes, both confirmed by dumping every `[data-reveal]` node from a build served with the production API:
+
+1. The corpus map mounts only after its data arrives. `useReveal` observed its ref from a mount-time
+   effect, when the loading tree had no map card, so the ref was null and the effect never re-ran.
+2. The kpi grid is rendered with `revealProps()`, which sets `data-reveal` for the CSS, but nothing ever set
+   `data-revealed` for those elements. React also reuses the loading tree's `<div class="kpi-grid">` node, so
+   it never arrives as an added node either.
+
+**Fix.** One shared revealer owns every `[data-reveal]` node: it registers the tree at startup, watches for
+added nodes, and re-registers anything its sweep finds, which is how a reused node gets picked up. Its
+fail-open is scoped to what the visitor can see - a block within 1.5 viewports that is still hidden after
+2.5 s is shown, and blocks further down keep their animation until the visitor approaches.
+
+**Assertion.** The audit now scrolls the whole page in 0.8-viewport steps, waits, and requires every
+`[data-reveal]` element to have computed opacity 1 and no residual translate, naming each element that
+fails. Negative control on the live build `f4649bb`: `reveal FAIL (kpi-grid, card)`, exit 1. Local build of
+`30f31e8` on the allowlisted localhost origin with the production API: `reveal ok 2`, exit 0.
+
+## Cold start, measured 13 Dec 21:47 IST
+
+First load after 21 minutes of deliberate silence on the free Render instance:
+
+| Moment | What the page showed |
+| --- | --- |
+| 5 s | 15 skeletons, no metric values, no explanation |
+| 20 s | 15 skeletons, no metric values, no explanation |
+| 30.5 s | the frontend's health retry fired, so the first health call had still not answered |
+| about 35 s | data on screen |
+
+So a cold visitor waits 20-35 seconds with nothing telling them why. The slow-load notice (`SlowNotice`, in
+`db4bccb`) explains it after 2.5 seconds of waiting; it was still waiting on a frontend deploy at the time of
+writing. A second attempt at 22:10 was spoiled by my own run waking the instance first, so it is not reported
+as a cold number.
+
 ## Production run, 13 Dec 21:03-21:07 IST — 36/36 checks passed
 
 Build under test: commit `f4649bb`, served as `assets/index-D4oj_MCB.js`, prerendered frame present in the
