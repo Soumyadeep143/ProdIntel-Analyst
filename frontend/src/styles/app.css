@@ -228,9 +228,9 @@
 .hero-media {
   position: absolute;
   inset: 0;
-  opacity: 0.42;
-  mix-blend-mode: screen;
+  opacity: 0.4;
   pointer-events: none;
+  contain: paint;
 }
 .hero-media img { width: 100%; height: 100%; object-fit: cover; object-position: 70% 50%; }
 .hero-media::after {
@@ -811,3 +811,8 @@ button.health-row:hover { background: rgba(151, 168, 194, 0.05); }
   .cite-chip { min-height: 34px; }
   .bottomnav-item { min-height: 52px; }
 }
+
+/* Route transition. One keyframe on the container is cheaper than a motion
+   runtime: the app shell no longer ships a 43kB animation library. */
+.page-enter { animation: page-in 240ms var(--ease-out) both; }
+@keyframes page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }

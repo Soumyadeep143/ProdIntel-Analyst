@@ -1,5 +1,4 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AnimatePresence, motion } from 'motion/react'
 import { API_BASE, api } from './api.js'
 import Icon from './components/icons.jsx'
 import { Badge, Pill, Skeleton, Toasts } from './components/ui.jsx'
@@ -271,18 +270,9 @@ export default function App() {
           ) : null}
 
           <Suspense fallback={<ViewFallback />}>
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                key={view}
-                initial={reduced ? false : { opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={reduced ? { opacity: 1 } : { opacity: 0, y: -6 }}
-                transition={{ duration: reduced ? 0 : 0.22, ease: [0.16, 1, 0.3, 1] }}
-                className="page"
-              >
-                {renderView()}
-              </motion.div>
-            </AnimatePresence>
+            <div key={view} className={reduced ? 'page' : 'page page-enter'}>
+              {renderView()}
+            </div>
           </Suspense>
 
           <footer className="footnote">
