@@ -17,22 +17,31 @@ Last updated: 14 Dec 2026, 01:10 IST.
 | P0 index consistency checks | VERIFIED live | endpoint plus test, difference 0 on the live corpus |
 | P0 ingestion error reporting | VERIFIED live | status, errors[], detail surfaced in the activity list; jobs now close with their document or with the process |
 | P0 background ingestion | VERIFIED live | serial bounded worker; unrelated requests answered in 0.69–1.21 s during an ingest that previously blocked them for 60 s+ |
-| P0 CLS | IMPLEMENTED, TESTING | fix in `bda1473`: real layout from first paint with em dashes, frame removed, notice taken out of the document flow. Local Lighthouse mobile: CLS 0.025 and 0.025, LCP 4.2/4.3 s, perf 79/81, against the deployed 0.441 / 3.3 s / 52-57. **Not deployed**, so not VERIFIED |
+| P0 CLS | IMPLEMENTED, TESTING | fix in `bda1473`: real layout from first paint with em dashes, frame removed, notice taken out of the document flow. Same recorder, same host, before and after: **CLS 0.441 -> 0.025** (two runs each). The CLS delta is the finding. The absolute figures from those runs (LCP, TBT, performance score) were taken on a single-CPU host with software WebGL and are indicative only, not controlled measurements. **Not deployed**, so not VERIFIED |
 | P1 collections and workspaces | IMPLEMENTING | store layer and API in `78821c9` and `c4963ee`; retrieval scoping enforced inside `Retriever.search`; leak tests in place. Frontend surface not built |
 | P1 saved searches, saved evidence, conversation history, exportable reports | NOT STARTED | — |
 | P2 hybrid search, reranking, query rewriting, document comparison, conflict detection | PARTIAL | hybrid lexical + vector retrieval with reciprocal rank fusion is live; the rest is not started |
 
 ## Measured performance
 
-Lighthouse mobile, simulated throttling, deployed build `6795c96`: performance 52-57, accessibility 96, best
-practices 100, SEO 100, LCP 3.3 s, CLS 0.441.
+**Read this first: the host is not a measurement rig.** These runs come from a single-CPU box (nproc 1, load
+average around 1.7) with software WebGL and no GPU. The same unchanged live URL has produced TBT 17,610 ms in one
+run and TBT 148 ms in another on that host, so absolute numbers from it (LCP, TBT, performance score, fps) are
+indicative only and must not be read as the app's performance on a real device. What is trustworthy is a
+before/after pair recorded with the same recorder on the same host, because the host's slowness cancels out of the
+delta. Only the CLS delta below is stated as a finding.
 
-LCP is JS-bound: the hero paints at 800 ms locally while the first API response lands at 1367 ms, so the API is
-not on the critical path. 190,049 bytes of React is 77% of the 247,050 bytes of JavaScript, and it is already
+Lighthouse mobile, simulated throttling, deployed build `6795c96`, single-CPU host, indicative only: CLS 0.441
+(the same run reported LCP 3.3 s, performance 52-57, accessibility 96, best practices 100, SEO 100; treat every
+number in that list except the CLS delta as indicative).
+
+LCP is JS-bound, measured with a PerformanceObserver split rather than Lighthouse: the hero paints at 800 ms while
+the first API response lands at 1367 ms, so the API is not on the critical path. That comparison is a ratio taken
+on the same host in the same run, which is the part worth keeping. 190,049 bytes of React is 77% of the 247,050 bytes of JavaScript, and it is already
 modulepreloaded by the build. There are no webfonts in the bundle and no `@font-face` rules, so font is not a
 factor. **Decision:** do not swap React for preact/compat to chase this number; that is a dependency risk taken
-for a metric rather than for a user. 4.2 s on a throttled phone with a 190 KB framework is acceptable for a
-data-dense internal tool.
+for a metric rather than for a user. A 190 KB framework on a data-dense internal tool is a reasonable weight; the
+absolute LCP this host reports is not evidence either way.
 
 **Decision on the prerendered frame:** it bought 0.1 s of LCP and cost 0.10 CLS, so it was the wrong trade as
 built. Removed in `bda1473`. Revisiting it would need hydration rather than a discard, which requires the

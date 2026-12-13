@@ -381,7 +381,9 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+  /* The bottom nav is fixed over the scrollport. The composer keeps its backdrop under the
+     bar, and this padding lifts the input and the action row clear of it on a phone. */
+  padding: 12px 14px calc(12px + var(--bottomnav) + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--line);
   background: linear-gradient(180deg, rgba(6, 10, 18, 0.72), rgba(6, 10, 18, 0.96));
   backdrop-filter: blur(12px);
@@ -389,6 +391,9 @@
 .composer-row { display: flex; align-items: flex-end; gap: 8px; }
 .composer .textarea { min-height: 48px; max-height: 160px; }
 .composer-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--fs-xs); color: var(--text-3); }
+/* The keyboard hint is noise on a phone and pushes the controls under the nav. */
+.composer-hint { display: none; }
+@media (min-width: 560px) { .composer-hint { display: inline; } }
 .chip-toggle {
   display: inline-flex;
   align-items: center;
@@ -801,6 +806,13 @@ button.health-row:hover { background: rgba(151, 168, 194, 0.05); }
 
 @media (min-width: 1800px) {
   :root { --maxw: 1720px; }
+}
+
+/* The card that holds the composer must not clip it. `overflow: hidden` on the card makes
+   the card the sticky scroll container, sticky never engages, and on a phone the composer
+   then sits in flow under the fixed bottom nav. */
+@media (max-width: 1023px) {
+  .card:has(> .composer) { overflow: visible; }
 }
 
 /* Landscape phones: keep the composer usable */

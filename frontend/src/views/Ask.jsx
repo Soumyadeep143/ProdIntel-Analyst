@@ -441,7 +441,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
             <textarea
               ref={textareaRef}
               className="textarea"
-              placeholder="Ask about complaints, churn risk, releases, billing… (Enter to send, Shift+Enter for a new line)"
+              placeholder="Ask about complaints, churn risk, releases, billing…"
               value={input}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={onKeyDown}
@@ -454,6 +454,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
             </button>
           </div>
           <div className="composer-controls">
+            <span className="composer-hint tiny faint">Enter to send, Shift+Enter for a new line</span>
             <button type="button" className="chip-toggle" onClick={saveCurrent} title="Save this question and its filters">
               <Icon name="book" size={12} /> Save search
             </button>
