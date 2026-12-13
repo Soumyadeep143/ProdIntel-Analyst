@@ -1,12 +1,26 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api.js'
 import Icon from '../components/icons.jsx'
-import { Badge, Banner, Card, CardHeader, EmptyState, ErrorState, Kpi, Skeleton, SlowNotice } from '../components/ui.jsx'
+import { Badge, Banner, Card, CardHeader, EmptyState, ErrorState, Kpi, SlowNotice } from '../components/ui.jsx'
 import { BarList, Donut, Sparkline, VolumeChart } from '../components/charts.jsx'
 import { PALETTE } from '../lib/palette.js'
 import KnowledgeMap from '../components/KnowledgeMap.jsx'
 import { compactNumber, ms, relativeTime, sourceLabel, truncate } from '../lib/format.js'
 import { revealProps, useReveal } from '../lib/motion.js'
+
+const EMPTY_STATS = {
+  documents: null,
+  chunks: null,
+  queries: null,
+  average_latency_ms: null,
+  p95_latency_ms: null,
+  window_days: 14,
+  queries_per_day: [],
+  source_types: [],
+  top_cited_documents: [],
+  recent_questions: [],
+  last_indexed_at: null,
+}
 
 export default function Overview({ health, onNavigate, onOpenDocument, refreshSignal }) {
   const [stats, setStats] = useState(null)
@@ -31,42 +45,29 @@ export default function Overview({ health, onNavigate, onOpenDocument, refreshSi
 
   useEffect(() => { load() }, [load, refreshSignal])
 
-  if (loading && !stats) {
-    return (
-      <div className="stack" style={{ gap: 16 }} aria-busy="true">
-        <SlowNotice />
-        <div className="card" style={{ height: 220 }}><div className="card-body"><Skeleton height={170} /></div></div>
-        <div className="kpi-grid">
-          {[0, 1, 2, 3].map((key) => (
-            <div className="kpi" key={key}>
-              <Skeleton width="52%" height={10} />
-              <Skeleton width="38%" height={24} />
-              <Skeleton width="70%" height={10} />
-            </div>
-          ))}
-        </div>
-        <div className="card"><div className="card-body"><Skeleton height={190} /></div></div>
-      </div>
-    )
-  }
-
   if (error) {
     return <Card><ErrorState title="Could not load analytics" message={error.message} code={error.code} onRetry={load} /></Card>
   }
 
-  const volume = stats.queries_per_day || []
+  // The page renders its real layout from the first paint, with the values absent until
+  // they arrive: an em dash stands in for a number, and nothing is added or removed when
+  // the data lands. A skeleton tree swapped for a different tree is what made the page jump.
+  const s = stats || EMPTY_STATS
+
+  const volume = s.queries_per_day || []
   const volumeValues = volume.map((item) => item.count)
-  const sources = (stats.source_types || []).map((item, index) => ({
+  const sources = (s.source_types || []).map((item, index) => ({
     label: sourceLabel(item.source_type),
     value: item.count,
     color: PALETTE[index % PALETTE.length],
   }))
   const totalSources = sources.reduce((sum, item) => sum + item.value, 0)
-  const sampleCount = stats.sample_documents || 0
-  const uploadCount = stats.uploads || 0
+  const sampleCount = s.sample_documents || 0
+  const uploadCount = s.uploads || 0
 
   return (
     <div className="page">
+      {loading ? <SlowNotice /> : null}
       <section className="hero" aria-labelledby="hero-title">
         <div className="hero-media" aria-hidden="true" />
         <div className="hero-inner">
@@ -89,10 +90,10 @@ export default function Overview({ health, onNavigate, onOpenDocument, refreshSi
             </div>
           </div>
           <div className="hero-metrics">
-            <div className="hero-metric"><span>Documents</span><strong>{compactNumber(stats.documents)}</strong></div>
-            <div className="hero-metric"><span>Chunks</span><strong>{compactNumber(stats.chunks)}</strong></div>
-            <div className="hero-metric"><span>Questions</span><strong>{compactNumber(stats.queries)}</strong></div>
-            <div className="hero-metric"><span>Avg latency</span><strong>{ms(stats.average_latency_ms)}</strong></div>
+            <div className="hero-metric"><span>Documents</span><strong>{compactNumber(s.documents)}</strong></div>
+            <div className="hero-metric"><span>Chunks</span><strong>{compactNumber(s.chunks)}</strong></div>
+            <div className="hero-metric"><span>Questions</span><strong>{compactNumber(s.queries)}</strong></div>
+            <div className="hero-metric"><span>Avg latency</span><strong>{ms(s.average_latency_ms)}</strong></div>
           </div>
         </div>
       </section>
@@ -109,28 +110,28 @@ export default function Overview({ health, onNavigate, onOpenDocument, refreshSi
         <Kpi
           label="Documents"
           icon="layers"
-          value={stats.documents}
+          value={s.documents}
           foot={<><Badge tone="mint">{uploadCount} uploaded</Badge><span>{sampleCount} sample</span></>}
         />
         <Kpi
           label="Indexed chunks"
           icon="database"
-          value={stats.chunks}
-          foot={<span>Last indexed {relativeTime(stats.last_indexed_at)}</span>}
+          value={s.chunks}
+          foot={<span>Last indexed {relativeTime(s.last_indexed_at)}</span>}
         />
         <Kpi
           label="Questions answered"
           icon="ask"
-          value={stats.queries}
+          value={s.queries}
           spark={<Sparkline values={volumeValues} />}
-          foot={<span>{volume.reduce((sum, item) => sum + item.count, 0)} in the last {stats.window_days} days</span>}
+          foot={<span>{volume.reduce((sum, item) => sum + item.count, 0)} in the last {s.window_days} days</span>}
         />
         <Kpi
           label="Answer latency"
           icon="clock"
-          value={stats.average_latency_ms}
+          value={s.average_latency_ms}
           format={(value) => ms(value)}
-          foot={<span>p95 {ms(stats.p95_latency_ms)} · {health?.llm?.resolved_model?.split('/').pop() || 'model pending'}</span>}
+          foot={<span>p95 {ms(s.p95_latency_ms)} · {health?.llm?.resolved_model?.split('/').pop() || 'model pending'}</span>}
         />
       </div>
 
@@ -138,7 +139,7 @@ export default function Overview({ health, onNavigate, onOpenDocument, refreshSi
         <Card as="section">
           <CardHeader
             title="Question volume"
-            subtitle={`Questions per day, last ${stats.window_days} days`}
+            subtitle={`Questions per day, last ${s.window_days} days`}
             icon="analytics"
             actions={<button type="button" className="btn btn-ghost btn-sm" onClick={load}><Icon name="refresh" size={13} /> Refresh</button>}
           />
@@ -190,9 +191,9 @@ export default function Overview({ health, onNavigate, onOpenDocument, refreshSi
         <Card as="section">
           <CardHeader title="Most cited documents" subtitle="Where answers draw their evidence" icon="quote" />
           <div className="card-body">
-            {stats.top_cited_documents?.length ? (
+            {s.top_cited_documents?.length ? (
               <div className="stack" style={{ gap: 2 }}>
-                {stats.top_cited_documents.map((doc) => (
+                {s.top_cited_documents.map((doc) => (
                   <button key={doc.id} type="button" className="health-row" onClick={() => onOpenDocument(doc.id)}>
                     <Badge mono tone="accent">{doc.id}</Badge>
                     <span className="label truncate" style={{ flex: 1, color: 'var(--text)' }}>{truncate(doc.title, 58)}</span>
@@ -216,9 +217,9 @@ export default function Overview({ health, onNavigate, onOpenDocument, refreshSi
             actions={<button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('analytics')}>View all</button>}
           />
           <div className="card-body">
-            {stats.recent_queries?.length ? (
+            {s.recent_queries?.length ? (
               <div className="stack" style={{ gap: 2 }}>
-                {stats.recent_queries.map((item) => (
+                {s.recent_queries.map((item) => (
                   <div className="health-row" key={item.id}>
                     <span className="label truncate" style={{ flex: 1, color: 'var(--text)' }}>{truncate(item.question, 64)}</span>
                     <span className="value stack" style={{ gap: 2, alignItems: 'flex-end' }}>
@@ -247,9 +248,9 @@ export default function Overview({ health, onNavigate, onOpenDocument, refreshSi
         <Card as="section">
           <CardHeader title="Ingestion activity" subtitle="Runs recorded by the API" icon="upload" />
           <div className="card-body">
-            {stats.ingest_jobs?.length ? (
+            {s.ingest_jobs?.length ? (
               <div className="stack" style={{ gap: 12 }}>
-                {stats.ingest_jobs.map((job) => (
+                {s.ingest_jobs.map((job) => (
                   <div className="spread" key={job.id}>
                     <div className="stack" style={{ gap: 2 }}>
                       <span style={{ fontSize: 'var(--fs-sm)' }}>{job.kind}</span>

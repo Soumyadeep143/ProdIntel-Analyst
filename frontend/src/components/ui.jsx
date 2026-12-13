@@ -118,10 +118,14 @@ export function SlowNotice({ after = 2500, children }) {
     return () => clearTimeout(timer)
   }, [after])
   if (!visible) return null
+  // Fixed, not in flow: a notice inserted above the content and removed when the data
+  // lands moves everything below it, which is a layout shift the visitor sees.
   return (
-    <Banner tone="info" icon="clock">
-      {children || 'Waking the API. This is a free instance that sleeps when idle, so the first request can take up to 40 seconds. The page fills in as soon as it answers.'}
-    </Banner>
+    <div className="slow-notice" role="status" aria-live="polite">
+      <Banner tone="info" icon="clock">
+        {children || 'Waking the API. This is a free instance that sleeps when idle, so the first request can take up to 40 seconds. The page fills in as soon as it answers.'}
+      </Banner>
+    </div>
   )
 }
 

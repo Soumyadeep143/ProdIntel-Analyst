@@ -823,3 +823,14 @@ button.health-row:hover { background: rgba(151, 168, 194, 0.05); }
    runtime: the app shell no longer ships a 43kB animation library. */
 .page-enter { animation: page-in 240ms var(--ease-out) both; }
 @keyframes page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+.slow-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 84px;
+  transform: translateX(-50%);
+  width: min(560px, calc(100vw - 24px));
+  z-index: 60;
+  pointer-events: none;
+}
+@media (min-width: 1024px) { .slow-notice { bottom: 24px; left: auto; right: 24px; transform: none; } }
