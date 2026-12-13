@@ -151,6 +151,17 @@ Set `GROQ_API_KEY` (secret) and `ALLOWED_ORIGINS=https://prodintel-analyst.verce
 in the dashboard. Free instances sleep after 15 minutes; the first request after a
 sleep takes roughly 30-60 seconds while the service boots and re-seeds the corpus.
 
+**Supabase Postgres (durable storage).** Set `DATABASE_URL` to the project's
+connection string. Two gotchas, both hit during setup:
+
+* Supabase's direct host (`db.<ref>.supabase.co`) resolves to IPv6 only, which a
+  Render instance cannot reach. Use the **session pooler** host instead:
+  `aws-<n>-<region>.pooler.supabase.com:5432` with the user `postgres.<ref>`.
+* Keep the password percent-encoded in the URI. The app never logs it;
+  `/api/health` reports only the host, port and database.
+
+The schema is created on first connect, so nothing has to be run by hand.
+
 **Vercel (dashboard).** Project root `frontend`, framework Vite, environment variable
 `VITE_API_BASE_URL=https://prodintel-analyst.onrender.com`. Pushing to `main` deploys
 both services.
