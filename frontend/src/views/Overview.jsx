@@ -33,10 +33,13 @@ export default function Overview({ health, onNavigate, onOpenDocument, refreshSi
 
   if (loading && !stats) {
     return (
-      <div className="stack" style={{ gap: 16 }} aria-busy="true">
+      // The loading state mirrors the loaded layout block for block, with the same
+      // heights. A skeleton that grows when data lands is a layout shift the visitor
+      // sees; reserving the space means the page never jumps.
+      <div className="stack skeleton-layout" style={{ gap: 16 }} aria-busy="true">
         <SlowNotice />
-        <div className="card" style={{ height: 220 }}><div className="card-body"><Skeleton height={170} /></div></div>
-        <div className="kpi-grid">
+        <div className="card skeleton-hero"><div className="card-body"><Skeleton height={170} /></div></div>
+        <div className="kpi-grid skeleton-kpi-row">
           {[0, 1, 2, 3].map((key) => (
             <div className="kpi" key={key}>
               <Skeleton width="52%" height={10} />
@@ -45,7 +48,11 @@ export default function Overview({ health, onNavigate, onOpenDocument, refreshSi
             </div>
           ))}
         </div>
-        <div className="card"><div className="card-body"><Skeleton height={190} /></div></div>
+        <div className="card skeleton-charts"><div className="card-body"><Skeleton height={190} /></div></div>
+        <div className="grid split skeleton-split">
+          <div className="card"><div className="card-body"><Skeleton height={240} /></div></div>
+          <div className="card"><div className="card-body"><Skeleton height={240} /></div></div>
+        </div>
       </div>
     )
   }
