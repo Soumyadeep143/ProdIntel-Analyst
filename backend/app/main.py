@@ -355,10 +355,11 @@ def list_documents(
     source_type: Optional[str] = Query(default=None, max_length=64),
     dataset: Optional[str] = Query(default=None, max_length=32),
     session_id: Optional[str] = Query(default=None, max_length=120),
+    include_archived: bool = Query(default=False),
 ):
     return get_store().list_documents(
         limit=limit, offset=offset, search=q, source_type=source_type,
-        dataset=dataset, session_id=session_id,
+        dataset=dataset, session_id=session_id, include_archived=include_archived,
     )
 
 
@@ -512,7 +513,12 @@ async def upload_document(
         "tags": ["uploaded", ext],
         "related_ids": [],
     }
-    result = store.upsert_document(document, dataset="upload", session_id=session_id)
+    store.set_document_status(doc_id, "processing")
+    try:
+        result = store.upsert_document(document, dataset="upload", session_id=session_id)
+    except Exception as exc:
+        store.set_document_status(doc_id, "failed")
+        raise HTTPException(status_code=500, detail=f"Indexing failed: {exc}") from exc
     store.finish_ingest_job(job_id, 1, result["chunks"], [],
                             detail=f"{file.filename} ({len(content)} bytes)")
     return {
@@ -522,6 +528,8 @@ async def upload_document(
         "characters": result["chars"],
         "chunks": result["chunks"],
         "bytes": len(content),
+        "status": "indexed",
+        "version": 1,
         "duplicate_of": None,
         "elapsed_ms": round((time.perf_counter() - started) * 1000),
         "preview": text[:280],

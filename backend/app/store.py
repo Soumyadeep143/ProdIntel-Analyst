@@ -380,8 +380,11 @@ class Store:
         source_type: Optional[str] = None,
         dataset: Optional[str] = None,
         session_id: Optional[str] = None,
+        include_archived: bool = False,
     ) -> dict:
         where = ["1=1"]
+        if not include_archived:
+            where.append("status != 'archived'")
         params: list[Any] = []
         if search:
             where.append("(title LIKE ? OR body LIKE ?)")
@@ -400,7 +403,8 @@ class Store:
             total = c.execute(f"SELECT COUNT(*) AS n FROM documents WHERE {clause}", params).fetchone()["n"]
             rows = c.execute(
                 f"""SELECT id, source_type, title, author, created_at, dataset, session_id,
-                           char_count, chunk_count, ingested_at, substr(body, 1, 240) AS preview
+                           char_count, chunk_count, ingested_at, status, version,
+                           substr(body, 1, 240) AS preview
                     FROM documents WHERE {clause}
                     ORDER BY ingested_at DESC, title ASC LIMIT ? OFFSET ?""",
                 [*params, limit, offset],

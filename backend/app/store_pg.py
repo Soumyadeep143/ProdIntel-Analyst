@@ -261,8 +261,10 @@ class PostgresStore:
 
     def list_documents(self, limit: int = 25, offset: int = 0, search: Optional[str] = None,
                        source_type: Optional[str] = None, dataset: Optional[str] = None,
-                       session_id: Optional[str] = None) -> dict:
+                       session_id: Optional[str] = None, include_archived: bool = False) -> dict:
         where = ["1=1"]
+        if not include_archived:
+            where.append("status != 'archived'")
         params: list[Any] = []
         if search:
             where.append("(title ILIKE %s OR body ILIKE %s)")
@@ -282,7 +284,8 @@ class PostgresStore:
             total = cur.fetchone()["n"]
             cur.execute(
                 f"""SELECT id, source_type, title, author, created_at, dataset, session_id,
-                           char_count, chunk_count, ingested_at, substr(body, 1, 240) AS preview
+                           char_count, chunk_count, ingested_at, status, version,
+                           substr(body, 1, 240) AS preview
                     FROM documents WHERE {clause}
                     ORDER BY ingested_at DESC, title ASC LIMIT %s OFFSET %s""",
                 [*params, limit, offset],

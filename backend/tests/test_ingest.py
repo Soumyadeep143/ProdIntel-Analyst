@@ -159,3 +159,20 @@ def test_upload_over_the_configured_limit_is_rejected(client, monkeypatch):
     response = client.post("/api/documents/upload", files={"file": ("big.txt", payload, "text/plain")})
     assert response.status_code == 413
     assert "MB limit" in response.json()["detail"]
+
+
+def test_archived_documents_leave_the_default_listing(client, store):
+    listing = client.get("/api/documents", params={"limit": 1}).json()
+    doc_id = listing["items"][0]["id"]
+    before = listing["total"]
+
+    store.set_document_status(doc_id, "archived")
+    default = client.get("/api/documents", params={"limit": 50}).json()
+    assert default["total"] == before - 1
+    assert doc_id not in [item["id"] for item in default["items"]]
+
+    with_archived = client.get("/api/documents", params={"limit": 50, "include_archived": "true"}).json()
+    assert doc_id in [item["id"] for item in with_archived["items"]]
+
+    store.set_document_status(doc_id, "indexed")
+    assert client.get("/api/documents", params={"limit": 50}).json()["total"] == before
