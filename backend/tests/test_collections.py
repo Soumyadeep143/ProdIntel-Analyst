@@ -130,3 +130,28 @@ def test_saved_evidence_rejects_an_unknown_document(client):
     })
     assert response.status_code == 404
     assert client.get("/api/saved-evidence").json()["items"] == []
+
+
+def test_a_date_filter_keeps_only_recent_documents(client):
+    """The filter has to hold in the retrieval path, not in the interface."""
+    from datetime import datetime, timedelta, timezone
+
+    store = client.app.state.store
+    old = store.upsert_document({"id": "DATE-OLD", "title": "Ancient note", "source_type": "interview",
+                                 "body": "billing usage disagreement from long ago"}, dataset="sample")
+    store.upsert_document({"id": "DATE-NEW", "title": "Fresh note", "source_type": "interview",
+                           "body": "billing usage disagreement from today"}, dataset="sample")
+    with store.conn() as c:
+        c.execute("UPDATE documents SET created_at = ? WHERE id = ?",
+                  ((datetime.now(timezone.utc) - timedelta(days=365)).isoformat(), old["id"]))
+
+    try:
+        recent = client.post("/api/query", json={"question": "billing usage disagreement", "since_days": 7})
+        # Without a model key the answer step fails, but the citations are still returned,
+        # and the citation list is what this test is about.
+        ids = [citation["id"] for citation in recent.json().get("citations", [])]
+        assert "DATE-NEW" in ids
+        assert old["id"] not in ids
+    finally:
+        for doc_id in ("DATE-OLD", "DATE-NEW"):
+            store.delete_document(doc_id)

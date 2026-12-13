@@ -13,6 +13,7 @@ document, with the matched passage attached for the source preview.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from app.store import Store, tokenize
@@ -24,6 +25,21 @@ VECTOR_WEIGHT = 0.35
 # A vector-only match below this cosine is noise (unrelated documents score
 # around 0.10), so a question with no lexical hit at all returns no evidence.
 VECTOR_ONLY_FLOOR = 0.30
+
+
+def _within_days(stamp: Optional[str], days: int) -> bool:
+    """True when a document's created_at is inside the last `days` days. An unparseable
+    stamp is kept rather than silently dropped: the filter narrows evidence, it does not
+    decide that a document does not exist."""
+    if not stamp:
+        return True
+    try:
+        created = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return created >= datetime.now(timezone.utc) - timedelta(days=days)
 
 
 def _snippet(text: str, terms: list[str], width: int = 520) -> str:
@@ -58,6 +74,7 @@ class Retriever:
         source_type: Optional[str] = None,
         session_id: Optional[str] = None,
         allowed_document_ids: Optional[set[str]] = None,
+        since_days: Optional[int] = None,
     ) -> list[dict]:
         top_k = top_k or self.top_k
         terms = tokenize(question)
@@ -113,6 +130,10 @@ class Retriever:
             if uploaded_only and doc["dataset"] != "upload":
                 continue
             if uploaded_only and session_id and doc.get("session_id") not in (None, "", session_id):
+                continue
+            # A date filter is applied here for the same reason as the scope: an older
+            # document must not reach an answer just because the question was phrased to suit it.
+            if since_days is not None and not _within_days(doc.get("created_at"), since_days):
                 continue
             seen.add(doc["id"])
             results.append({

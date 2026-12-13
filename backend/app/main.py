@@ -85,6 +85,7 @@ class QueryRequest(BaseModel):
     uploaded_only: bool = False
     source_type: Optional[str] = Field(default=None, max_length=64)
     collection_ids: list[str] = Field(default_factory=list, max_length=20)
+    since_days: Optional[int] = Field(default=None, ge=1, le=3650)
 
     @field_validator("question")
     @classmethod
@@ -807,6 +808,7 @@ def query(request: QueryRequest):
         source_type=request.source_type,
         session_id=request.session_id,
         allowed_document_ids=allowed_document_ids,
+        since_days=request.since_days,
     )
 
     if not citations:

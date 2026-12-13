@@ -42,6 +42,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
   const [pending, setPending] = useState(false)
   const [uploadedOnly, setUploadedOnly] = useState(false)
   const [sourceType, setSourceType] = useState('')
+  const [sinceDays, setSinceDays] = useState('')
   const [collections, setCollections] = useState([])
   const [saved, setSaved] = useState([])
   const [pinned, setPinned] = useState([])
@@ -205,6 +206,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
         uploaded_only: uploadedOnly,
         source_type: sourceType || null,
         collection_ids: scopeId ? [scopeId] : [],
+        since_days: sinceDays ? Number(sinceDays) : null,
       })
       setMessages((prev) => [...prev, {
         role: 'assistant',
@@ -236,7 +238,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
       loadHistory()
       textareaRef.current?.focus()
     }
-  }, [input, pending, sessionId, uploadedOnly, sourceType, scopeId, collections, notify, openCitation, loadHistory])
+  }, [input, pending, sessionId, uploadedOnly, sourceType, sinceDays, scopeId, collections, notify, openCitation, loadHistory])
 
   const runSaved = useCallback((item) => {
     setScopeId(item.collection_ids?.[0] || '')
@@ -567,6 +569,18 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
                   {item.name} ({item.document_count})
                 </option>
               ))}
+            </select>
+            <select
+              className="select"
+              style={{ width: 'auto', minHeight: 30, height: 30, padding: '0 30px 0 10px', fontSize: 'var(--fs-xs)' }}
+              value={sinceDays}
+              onChange={(event) => setSinceDays(event.target.value)}
+              aria-label="Filter by document date"
+            >
+              <option value="">Any time</option>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="90">Last 90 days</option>
             </select>
             {activeCitations.length ? (
               <button type="button" className="chip-toggle" onClick={() => setEvidenceOpen(true)}>
