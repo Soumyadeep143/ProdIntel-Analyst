@@ -103,10 +103,15 @@ def _presented_key(request: Request) -> str:
 class RequestLimitsMiddleware(BaseHTTPMiddleware):
     """Applies the API key gate and the per-IP windows to every request."""
 
-    def __init__(self, app, *, general_limit: int, expensive_limit: int, api_key: str = "") -> None:
+    def __init__(self, app, *, general_limit: int, expensive_limit: int, api_key: str = "",
+                 global_hourly_limit: int = 0) -> None:
         super().__init__(app)
         self.general = SlidingWindowLimiter(general_limit)
         self.expensive = SlidingWindowLimiter(expensive_limit)
+        # A per-IP limit does nothing against a script with a list of proxies, and every
+        # model call spends the owner's tokens. This is the ceiling for the whole instance,
+        # in model calls per hour, and it is deliberately a hard stop rather than a slow bleed.
+        self.global_hourly = SlidingWindowLimiter(global_hourly_limit, window_seconds=3600.0, max_keys=1)
         self.api_key = api_key
 
     async def dispatch(self, request: Request, call_next):
@@ -145,16 +150,36 @@ class RequestLimitsMiddleware(BaseHTTPMiddleware):
                 }},
             )
 
+        if is_expensive and self.global_hourly.limit > 0:
+            global_allowed, _, global_retry = self.global_hourly.check("instance")
+            if not global_allowed:
+                return JSONResponse(
+                    status_code=429,
+                    headers={"Retry-After": str(int(global_retry) + 1)},
+                    content={"error": {
+                        "code": "instance_model_budget_exhausted",
+                        "message": (
+                            "This deployment has used its hourly allowance of model calls. "
+                            f"Try again in about {int(global_retry / 60) + 1} minutes. The knowledge base "
+                            "and every read endpoint still work."
+                        ),
+                        "detail": {"hourly_limit": self.global_hourly.limit,
+                                   "retry_after_seconds": round(global_retry, 1)},
+                    }},
+                )
+
         response = await call_next(request)
         response.headers["X-RateLimit-Remaining"] = str(remaining)
         return response
 
 
-def describe_limits(general_limit: int, expensive_limit: int, api_key_required: bool) -> dict:
+def describe_limits(general_limit: int, expensive_limit: int, api_key_required: bool,
+                    global_hourly_limit: int = 0) -> dict:
     """The limits block reported by /api/system/info."""
     return {
         "requests_per_minute_per_ip": general_limit,
         "model_calls_per_minute_per_ip": expensive_limit,
+        "model_calls_per_hour_global": global_hourly_limit,
         "api_key_required": api_key_required,
         "api_key_header": "X-API-Key" if api_key_required else None,
         "rate_limited_paths": sorted(EXPENSIVE_PATHS),

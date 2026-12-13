@@ -90,3 +90,35 @@ def test_api_key_gates_the_model_endpoints_only():
     assert client.post("/api/query", headers={"Authorization": "Bearer s3cret"}).status_code == 200
     # Reads stay open so the public dashboard keeps working.
     assert client.get("/api/documents").status_code == 200
+
+
+def test_the_instance_wide_ceiling_stops_a_flood_from_many_addresses():
+    """A per-IP window cannot stop a script with a list of proxies; the hourly ceiling can."""
+    app = FastAPI()
+    app.add_middleware(
+        RequestLimitsMiddleware,
+        general_limit=1000,
+        expensive_limit=1000,
+        api_key="",
+        global_hourly_limit=3,
+    )
+
+    @app.get("/health")
+    def health():
+        return {"ok": True}
+
+    @app.get("/api/query")
+    def query():
+        return {"ok": True}
+
+    client = TestClient(app)
+    statuses = [
+        client.get("/api/query", headers={"x-forwarded-for": f"10.0.0.{index}"}).status_code
+        for index in range(5)
+    ]
+    assert statuses[:3] == [200, 200, 200]
+    assert statuses[3:] == [429, 429]
+    blocked = client.get("/api/query", headers={"x-forwarded-for": "10.0.0.99"})
+    assert blocked.json()["error"]["code"] == "instance_model_budget_exhausted"
+    # Read endpoints are unaffected: the knowledge base stays available when the model budget is gone.
+    assert client.get("/health").status_code == 200

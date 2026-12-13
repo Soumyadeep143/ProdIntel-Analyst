@@ -204,6 +204,7 @@ app.add_middleware(
     general_limit=settings.rate_limit_per_minute,
     expensive_limit=settings.expensive_rate_limit_per_minute,
     api_key=settings.api_key,
+    global_hourly_limit=settings.global_model_calls_per_hour,
 )
 
 
@@ -316,6 +317,7 @@ def system_info():
                 settings.rate_limit_per_minute,
                 settings.expensive_rate_limit_per_minute,
                 bool(settings.api_key),
+                settings.global_model_calls_per_hour,
             ),
         },
         "sample_version": SAMPLE_VERSION,
