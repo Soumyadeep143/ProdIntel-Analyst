@@ -59,6 +59,24 @@ served markup to match the client's first render across the whole shell.
 - `npm run build`: clean
 - live: frontend 200, `/api/health` 200 (API 2.0.0), CORS from the clean domain 200, index consistency true
 
+## Deployed runtime facts
+
+Checked against the live deployment rather than assumed:
+
+- **Model:** `/api/system/info` reports `llm.provider` Groq with `configured: true` and
+  `openai/gpt-oss-120b` first in its preference list, and a live `POST /api/query` returns `status: ok` with a
+  real answer and six citations. Ask answers on the deployed backend.
+- **Storage:** `storage.mode` is `durable`, backend `postgres`, host
+  `aws-1-ap-northeast-1.pooler.supabase.com:5432/postgres`, with the service's own note that documents, vectors
+  and history survive restarts and redeploys. Durability comes from Supabase Postgres via `DATABASE_URL`; the
+  Render disk is ephemeral and holds nothing that matters. If `DATABASE_URL` were dropped the store would fall
+  back to SQLite on that ephemeral disk and the product would come back empty rather than erroring, so the
+  process now logs a startup warning that names the non-durable store, and `/api/health` reports
+  `database.backend` on every request.
+- **Local rigs are not the deployment.** A sandbox backend has no `GROQ_API_KEY` and uses SQLite, so its Ask view
+  shows an `llm_not_configured` banner and reports `Storage: ephemeral`. Screenshots taken there are evidence for
+  layout and retrieval behaviour only, never for whether the deployed product answers questions.
+
 ## Known limitations
 
 - The API is one process on one free instance. A large ingest now runs on a serial worker instead of blocking

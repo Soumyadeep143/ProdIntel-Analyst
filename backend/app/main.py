@@ -118,7 +118,17 @@ async def lifespan(app: FastAPI):
     booted_at = utc_now()
     store = build_store(settings)
     app.state.store = store
-    logger.info("Storage backend: %s", getattr(store, "backend", "sqlite"))
+    backend = getattr(store, "backend", "sqlite")
+    logger.info("Storage backend: %s", backend)
+    # Falling back to SQLite is legitimate locally and wrong on a deployed instance: the disk
+    # there does not survive a restart, so the corpus would come back empty with no error
+    # anywhere. Say it at boot, in the one line an operator reads first.
+    if backend != "postgres":
+        logger.warning(
+            "Storage is NOT durable: no DATABASE_URL, so documents, vectors and history live on "
+            "the local disk and will be lost on restart or redeploy. Set DATABASE_URL to a "
+            "Postgres URL for a durable store."
+        )
     # Jobs started before this process booted cannot still be running. Leaving them
     # as 'running' is what put six phantom uploads in the live activity list.
     try:
