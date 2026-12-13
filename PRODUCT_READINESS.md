@@ -64,8 +64,8 @@ served markup to match the client's first render across the whole shell.
   requests, but it still competes for the single vCPU.
 - The six Postgres-store tests are skipped in this environment because no Postgres URL is available here. They
   are not evidence of anything when they skip.
-- The deployed frontend is behind main: `6795c96` is live, the CLS fix is not, because pushes to this
-  repository produce no Vercel deployment record and the API path is quota-gated.
+- The deployed frontend is behind main. `724dcba` is live (bundle `assets/index-BrR1RP9t.js`); `219120c`, `d78f602`
+  and `5f1fa5a` are not, because Vercel refuses the build under the account's build rate limit (see Blocked).
 - Ingest job history keeps failed rows from probe uploads made during the blocking fix. They are accurate and
   there is deliberately no delete endpoint for them.
 
@@ -81,6 +81,13 @@ served markup to match the client's first render across the whole shell.
 
 ## Blocked
 
-- Frontend deployment of `bda1473` onward. Git pushes reach GitHub but produce no Vercel deployment; the
-  project's link reads correctly (github, `ProdIntel-Analyst`, production branch `main`, root `frontend`), and
-  other projects on the account deployed from git in the same window. Escalated; waiting on the account owner.
+- Frontend deployment of `219120c`, `d78f602` and `5f1fa5a`. Cause verified, not inferred: the GitHub commit
+  status on each pushed SHA is `context: Vercel, state: failure`, with
+  `target_url: https://vercel.com/soumyadeep143s-projects?upgradeToPro=build-rate-limit`. The webhook fires and
+  Vercel declines to build, so no deployment record is created; the project link was never broken and the GitHub
+  App grant was never the problem. A slot frees occasionally rather than after a full 24 hours (this repository's
+  `724dcba` built at 20:02:37Z tonight, after earlier refusals), so every real commit pushed is a free chance at
+  one. Waiting on the account owner's build capacity, not on anything in the repository.
+
+**Operational lesson:** the deployment list is not a health check. The commit status on the pushed SHA is, because
+a refused build leaves no record in the deployment list at all.
