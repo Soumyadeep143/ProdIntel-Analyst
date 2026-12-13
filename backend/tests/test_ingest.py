@@ -90,3 +90,22 @@ def test_delete_removes_chunks_from_the_database(client, store):
     # Restore the shared corpus so later tests see the same workspace.
     client.post("/api/ingest", json={"mode": "sample"})
     assert store.counts()["documents"] == before["documents"]
+
+
+def test_index_consistency_reports_a_missing_chunk_row(client, store):
+    """The integrity check must notice a chunk row that disappeared."""
+    healthy = client.get("/api/index/consistency").json()
+    assert healthy["consistent"] is True
+    assert healthy["difference"] == 0
+
+    listing = client.get("/api/documents", params={"limit": 1}).json()
+    doc_id = listing["items"][0]["id"]
+    with store.conn() as conn:
+        conn.execute("DELETE FROM chunks WHERE doc_id = ? AND idx = 0", (doc_id,))
+
+    broken = client.get("/api/index/consistency").json()
+    assert broken["consistent"] is False
+    assert broken["difference"] < 0
+
+    # Put the corpus back for the tests that follow.
+    client.post("/api/ingest", json={"mode": "sample"})

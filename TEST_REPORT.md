@@ -61,6 +61,25 @@ A scripted 320×568 run that typed a question into the composer and pressed Ask 
 was verified at that width; the end-to-end ask flow on a phone is **not yet proven in the browser** and is
 the first item to close.
 
+## Cold-start mitigation (shipped, not yet A/B measured)
+
+`api.warmup()` calls `GET /health` on mount so the free Render instance wakes while the visitor is
+reading, rather than on their first question. It is **shipped and not yet A/B measured**: forcing a cold
+instance means leaving it idle for roughly 15 minutes, and no run since it shipped has had that window.
+
+What is measured is the pair either side of it, which is not the same proof:
+- cold instance: `/health` timed out twice at 60s, then answered 200 in 6.1s on the third attempt;
+- warm instance: the full 320x568 ask flow took 13.1s wall clock end to end, 5.9s of it the model call.
+
+## Build-time prerender
+
+`frontend/scripts/shell.mjs` renders the frame (brand, navigation, hero copy, metric cards, chart
+placeholder) with `renderToStaticMarkup`; `scripts/prerender.mjs` injects it into `dist/index.html` after
+`vite build`. No API calls at build time, no SSR runtime. Measured locally against `python -m http.server`
+(no compression, no CDN): LCP 4.8s, FCP 3.2s, TBT 170ms, performance 69, where the same build without the
+frame measured LCP 15.0s. LCP now tracks FCP, which is the structural change; the remaining gap is the
+JavaScript and font chain, not the artwork.
+
 ## Gaps
 
 - No Lighthouse run recorded yet (mobile or desktop).

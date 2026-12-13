@@ -298,6 +298,33 @@ def system_info():
     }
 
 
+@app.get("/api/index/consistency", tags=["Health"], summary="Compare declared chunks with the chunk table")
+def index_consistency():
+    """A read-only integrity check: do the documents agree with the index?
+
+    It compares what each document says it contributed with the rows actually in
+    the chunk table, so a half-finished ingest or a partial delete shows up here
+    instead of as a silently short answer.
+    """
+    store = get_store()
+    counts = store.counts()
+    listing = store.list_documents(limit=settings.max_batch_documents)
+    items = listing.get("items", [])
+    declared = sum(int(item.get("chunk_count") or 0) for item in items)
+    indexed = int(counts.get("chunks") or 0)
+    without_chunks = [item["id"] for item in items if not item.get("chunk_count")]
+    return {
+        "consistent": declared == indexed and not without_chunks,
+        "documents": counts.get("documents"),
+        "documents_inspected": len(items),
+        "chunks_declared": declared,
+        "chunks_indexed": indexed,
+        "difference": indexed - declared,
+        "documents_without_chunks": without_chunks,
+        "checked_at": utc_now(),
+    }
+
+
 @app.get("/api/models", tags=["Health"], summary="Models the Groq key can use")
 def models(refresh: bool = Query(default=False)):
     try:
