@@ -68,7 +68,7 @@ export function renderShell() {
         h('div', { className: 'kpi-grid', key: 'kpis' }, ['Documents', 'Indexed chunks', 'Questions answered', 'Answer latency'].map(kpi)),
         h('section', { className: 'card', key: 'chart' }, [
           h('div', { className: 'card-header', key: 'h' }, [
-            h('div', { className: 'stack', style: { gap: 2 } }, [
+            h('div', { className: 'stack', key: 'stack', style: { gap: 2 } }, [
               h('h2', { className: 'card-title', key: 't' }, 'Question volume'),
               h('p', { className: 'card-subtitle', key: 's' }, 'Questions per day, last 14 days'),
             ]),
