@@ -393,7 +393,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 30px;
+  /* 32px is the smallest comfortable target; the probe flagged the old 30px. */
+  min-height: 32px;
   padding: 3px 10px;
   border-radius: var(--r-full);
   border: 1px solid var(--line);
