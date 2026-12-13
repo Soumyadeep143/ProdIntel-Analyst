@@ -10,6 +10,13 @@ export function Sparkline({ values = [], width = 88, height = 30, color = 'var(-
     const y = height - (value / max) * (height - 4) - 2
     return `${x.toFixed(1)},${y.toFixed(1)}`
   })
+  if (points.length === 1) {
+    return (
+      <svg width={width} height={height} className="chart" aria-hidden="true">
+        <circle cx={width / 2} cy={height / 2} r="2.6" fill={color} />
+      </svg>
+    )
+  }
   return (
     <svg width={width} height={height} className="chart" aria-hidden="true">
       <polyline points={coords.join(' ')} fill="none" stroke={color} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" opacity="0.9" />
@@ -27,7 +34,7 @@ export function QueryVolumeChart({ data = [], height = 190 }) {
   const innerWidth = width - padding.left - padding.right
   const innerHeight = height - padding.top - padding.bottom
   const max = Math.max(...data.map((item) => item.count), 1)
-  const barWidth = Math.max(4, (innerWidth / data.length) * 0.58)
+  const barWidth = Math.min(46, Math.max(4, (innerWidth / data.length) * 0.58))
   const gap = innerWidth / data.length
   const ticks = [0, 0.5, 1].map((fraction) => Math.round(max * fraction))
 

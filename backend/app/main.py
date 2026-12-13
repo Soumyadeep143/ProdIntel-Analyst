@@ -46,10 +46,16 @@ STARTED_AT = time.time()
 _DASH_BETWEEN_WORDS = re.compile(r"(?<=[A-Za-z0-9])[\u2010\u2011\u2012\u2013](?=[A-Za-z0-9])")
 
 
+_PADDED_BRACKET = re.compile(r"\[\s*([A-Za-z][\w.\-]*\d[\w.\-]*)\s*\]")
+
+
 def normalize_citations(text: str) -> str:
+    """Repair the citation shapes models actually produce: full-width brackets,
+    non-breaking hyphens inside ids, and padding like ``[ SUP-1042 ]``."""
     if not text:
         return text
     text = re.sub(r"\u3010(.*?)\u3011", r"[\1]", text)
+    text = _PADDED_BRACKET.sub(r"[\1]", text)
     return _DASH_BETWEEN_WORDS.sub("-", text)
 
 
