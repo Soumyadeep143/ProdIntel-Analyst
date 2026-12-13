@@ -81,3 +81,29 @@ and the cited passages are listed beneath it with the terms that matched.
 `PRAGMA table_info` check on SQLite and `ADD COLUMN IF NOT EXISTS` on Postgres. Nothing destructive runs
 against the live database. The Postgres path cannot be executed in this environment, so its six tests stay
 skipped rather than being reported as passing.
+
+---
+
+## Incident 13 Dec, 19:14 IST: uploads returned 500 on the deployed API
+
+**Cause.** The upload path called `store.set_document_status()`, which I had added only to the SQLite
+store. The deployed API runs on Postgres, so every upload answered
+`{"error":{"code":"internal_error","message":"'PostgresStore' object has no attribute 'set_document_status'"}}`.
+It was found by probing the deployed API, not by the test suite, because the six Postgres-only tests are
+skipped in this environment.
+
+**Fix.** `3c6d9bc` adds `set_document_status` to the Postgres store and applies the same version rule to its
+upsert. A parity test, `tests/test_store_parity.py`, now fails if either store is missing a method the other
+has, so the class of bug is caught without a database. Render redeployed from the push; nothing was triggered
+by hand.
+
+**Verified after the fix, against the deployed API on Postgres:**
+
+| Step | Result |
+| --- | --- |
+| `POST /api/documents/upload` (211-character text file) | `status: indexed`, `version: 1`, 1 chunk, 2.4s |
+| `POST /api/documents/{id}/reindex` | `version: 2`, `previous_version: 1`, 1 chunk |
+| `DELETE /api/documents/{id}` | 200 |
+| `GET /api/index/consistency` after deletion | `consistent: true`, 21 documents, 21 chunks |
+
+That is P0 items 1, 4, 5 and 6 verified on the production database rather than on SQLite.
