@@ -75,15 +75,21 @@ for (const viewport of VIEWPORTS) {
     const dataStarted = Date.now()
     let dataLoaded = false
     try {
-      // Views that show metrics must show a real number, not a dash: skeletons
-      // clearing is not the same as data arriving.
-      const dataView = ['overview', 'knowledge', 'analytics', 'system'].includes(view)
-      await page.waitForFunction((needsNumbers) => {
+      // Each view has its own proof that data arrived. Requiring a metric number on a
+      // view that shows a document table made the check wait out its timeout and fail.
+      const DATA_SIGNALS = {
+        overview: '.kpi-value',
+        knowledge: '.table tbody tr, .doc-row, [data-doc]',
+        analytics: '.kpi-value, .stat-value',
+        system: '.kpi-value, .stat-value, .metric-value',
+      }
+      const signal = DATA_SIGNALS[view] || null
+      await page.waitForFunction((selector) => {
         const skeletons = document.querySelectorAll('[aria-busy="true"], .skeleton').length
-        const numbered = [...document.querySelectorAll('.kpi-value, .stat-value, .metric-value')]
-          .some((el) => /\d/.test(el.textContent || ''))
-        return needsNumbers ? numbered : skeletons === 0
-      }, dataView, { timeout: Number(process.env.QA_DATA_TIMEOUT || 45000), polling: 250 })
+        if (!selector) return skeletons === 0
+        return [...document.querySelectorAll(selector)]
+          .some((el) => /\d/.test(el.textContent || '') || el.tagName === 'TR')
+      }, signal, { timeout: Number(process.env.QA_DATA_TIMEOUT || 45000), polling: 250 })
       dataLoaded = true
     } catch { dataLoaded = false }
     const dataWaitMs = Date.now() - dataStarted
