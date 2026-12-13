@@ -17,7 +17,7 @@ review with targeted live checks. **It is not a penetration test and no third-pa
 | Rate limit bypass | The client key is the first `X-Forwarded-For` hop, which a client can spoof if it reaches the app without a proxy. Render terminates the connection and sets the header, so spoofing requires bypassing Render. Worth re-checking if the API is ever moved behind another proxy. | Known limitation |
 | Data deletion | Deleting a document removes its chunks in the same transaction path; verified at the database by test and on the deployed Postgres instance. | Verified |
 | Dependency surface | React, Vite, FastAPI, psycopg, pypdf. No auth library, no ORM, no session store. `npm audit` and `pip-audit` were **not** run in this pass. | Not measured |
-| HTTP security headers | Not configured. The dashboard is a static SPA and should carry `Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy` and `Permissions-Policy` via `vercel.json`. | Open |
+| HTTP security headers | `frontend/vercel.json` now sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, `Permissions-Policy`, and immutable caching for hashed assets. Deliberately **no Content-Security-Policy yet**: a CSP that is wrong breaks the page, and it cannot be verified without a deployment. | Configured, unverified until the next deployment |
 | Multi-user authorization | Not applicable: there are no accounts. If accounts are added (P1), every document and history row needs an owner column and every query a scope check. | Not applicable today |
 
 ## Deliberate non-goals
