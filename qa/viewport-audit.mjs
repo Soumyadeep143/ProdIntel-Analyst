@@ -107,9 +107,34 @@ for (const viewport of VIEWPORTS) {
       return { overflowX: doc.scrollWidth - doc.clientWidth, offenders, smallTargets: buttons }
     })
 
+    // A reveal animation that never fires hides real content for ever. Scroll the whole
+    // page, then require every block marked data-reveal to be fully visible: opacity 1
+    // and no residual translate. This is the check that would have caught the corpus map.
+    const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight)
+    for (let y = 0; y <= pageHeight; y += Math.round(viewport.height * 0.8)) {
+      await page.evaluate((top) => window.scrollTo(0, top), y)
+      await page.waitForTimeout(150)
+    }
+    await page.waitForTimeout(600)
+    const reveal = await page.evaluate(() => {
+      const nodes = [...document.querySelectorAll('[data-reveal]')]
+      const hidden = nodes.map((el) => {
+        const cs = getComputedStyle(el)
+        return {
+          element: String(el.className || el.tagName).slice(0, 40),
+          opacity: Number(cs.opacity),
+          transform: cs.transform,
+          revealed: el.getAttribute('data-revealed') || '',
+        }
+      }).filter((item) => item.opacity < 1 || (item.transform && item.transform !== 'none'))
+      return { count: nodes.length, hidden }
+    })
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(250)
+
     const file = `${OUT}/${view}-${viewport.label}.png`
     await page.screenshot({ path: file, fullPage: true })
-    report.push({ view, viewport: viewport.label, note: viewport.note, ...layout, errors, requests, dataLoaded, dataWaitMs, file })
+    report.push({ view, viewport: viewport.label, note: viewport.note, ...layout, errors, requests, dataLoaded, dataWaitMs, reveal, file })
     await page.close()
   }
   await context.close()
@@ -127,16 +152,19 @@ const rows = report.map((row) => [
   row.errors.length ? `FAIL (${row.errors.length})` : 'ok',
   row.requests.length ? `FAIL (${row.requests.length})` : 'ok',
   row.dataLoaded ? `ok ${Math.round(row.dataWaitMs / 100) / 10}s` : 'FAIL (no data)',
+  row.reveal.hidden.length ? `FAIL (${row.reveal.hidden.map((h) => h.element).join(', ').slice(0, 40)})` : `ok ${row.reveal.count}`,
 ])
-const width = [12, 10, 14, 10, 10, 12, 14]
-const header = ['view', 'viewport', 'horizontal overflow', 'touch targets', 'console', 'requests', 'data']
+const width = [12, 10, 14, 10, 10, 12, 14, 22]
+const header = ['view', 'viewport', 'horizontal overflow', 'touch targets', 'console', 'requests', 'data', 'reveal']
 const line = (cells) => cells.map((cell, index) => String(cell).padEnd(width[index])).join(' ')
 console.log(line(header))
 console.log(line(width.map((value) => '-'.repeat(value))))
 rows.forEach((cells) => console.log(line(cells)))
 
 const failures = report.filter(
-  (row) => row.overflowX > 0 || row.errors.length || row.requests.length || !row.dataLoaded,
+  (row) =>
+    row.overflowX > 0 || row.errors.length || row.requests.length || !row.dataLoaded
+    || row.reveal.hidden.length > 0,
 )
 if (failures.length) {
   console.error(`\n${failures.length} of ${report.length} checks failed`)

@@ -44,7 +44,16 @@ export function useReveal({ threshold = 0.15, once = true } = {}) {
       { threshold, rootMargin: '0px 0px -40px 0px' },
     )
     observer.observe(node)
-    return () => observer.disconnect()
+    // Fail open. A reveal that never fires hides content for ever, which is exactly
+    // what happened to the corpus map: the card sat at opacity 0 for every visitor.
+    // If the observer has not reported this node shortly after mount, show it anyway.
+    const failsafe = setTimeout(() => {
+      if (node.dataset.revealed !== 'true') node.dataset.revealed = 'true'
+    }, 2500)
+    return () => {
+      clearTimeout(failsafe)
+      observer.disconnect()
+    }
   }, [threshold, once])
   return ref
 }
