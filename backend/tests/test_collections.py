@@ -78,3 +78,25 @@ def test_scoped_question_with_an_empty_collection_returns_no_evidence(client):
     assert response.status_code == 200
     assert response.json()["status"] == "no_evidence"
     assert response.json().get("citations", []) == []
+
+
+def test_saved_searches_round_trip(client):
+    token = uuid.uuid4().hex[:6]
+    created = client.post("/api/saved-searches", json={
+        "name": f"Weekly churn review {token}",
+        "question": "Which accounts are at risk of churning?",
+        "uploaded_only": True,
+        "collection_ids": ["col-abc"],
+    })
+    assert created.status_code == 200, created.text
+    search = created.json()
+    assert search["name"].startswith("Weekly churn review")
+    assert search["uploaded_only"] is True
+    assert search["collection_ids"] == ["col-abc"]
+
+    listed = client.get("/api/saved-searches").json()["items"]
+    assert any(item["id"] == search["id"] for item in listed)
+
+    assert client.delete(f"/api/saved-searches/{search['id']}").status_code == 200
+    assert not any(item["id"] == search["id"] for item in client.get("/api/saved-searches").json()["items"])
+    assert client.delete(f"/api/saved-searches/{search['id']}").status_code == 404

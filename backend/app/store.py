@@ -206,6 +206,16 @@ class Store:
                     score    REAL
                 );
 
+                CREATE TABLE IF NOT EXISTS saved_searches (
+                    id             TEXT PRIMARY KEY,
+                    name           TEXT NOT NULL,
+                    question       TEXT NOT NULL,
+                    source_type    TEXT,
+                    uploaded_only  INTEGER DEFAULT 0,
+                    collection_ids TEXT DEFAULT '[]',
+                    created_at     TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS collections (
                     id          TEXT PRIMARY KEY,
                     name        TEXT NOT NULL,
@@ -602,6 +612,41 @@ class Store:
             return cursor.rowcount
 
     # ------------------------------------------------------------------ jobs
+
+
+    # ------------------------------------------------------- saved searches
+    def create_saved_search(self, name: str, question: str, source_type: Optional[str] = None,
+                            uploaded_only: bool = False,
+                            collection_ids: Optional[list[str]] = None) -> dict:
+        search_id = f"ss-{uuid.uuid4().hex[:10]}"
+        stamp = utc_now()
+        ids = collection_ids or []
+        with self.conn() as c:
+            c.execute(
+                """INSERT INTO saved_searches
+                   (id, name, question, source_type, uploaded_only, collection_ids, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (search_id, name, question, source_type, 1 if uploaded_only else 0,
+                 json.dumps(ids), stamp),
+            )
+        return {"id": search_id, "name": name, "question": question, "source_type": source_type,
+                "uploaded_only": bool(uploaded_only), "collection_ids": ids, "created_at": stamp}
+
+    def list_saved_searches(self) -> list[dict]:
+        with self.conn() as c:
+            rows = c.execute("SELECT * FROM saved_searches ORDER BY created_at DESC").fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["collection_ids"] = json.loads(item.get("collection_ids") or "[]")
+            item["uploaded_only"] = bool(item.get("uploaded_only"))
+            items.append(item)
+        return items
+
+    def delete_saved_search(self, search_id: str) -> bool:
+        with self.conn() as c:
+            cursor = c.execute("DELETE FROM saved_searches WHERE id = ?", (search_id,))
+        return cursor.rowcount > 0
 
     # ----------------------------------------------------------- collections
     def create_collection(self, name: str, description: Optional[str] = None) -> dict:

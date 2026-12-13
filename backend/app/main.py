@@ -517,6 +517,34 @@ class CollectionRequest(BaseModel):
     document_ids: list[str] = Field(default_factory=list, max_length=500)
 
 
+class SavedSearchRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    question: str = Field(min_length=3, max_length=1000)
+    source_type: Optional[str] = Field(default=None, max_length=64)
+    uploaded_only: bool = False
+    collection_ids: list[str] = Field(default_factory=list, max_length=20)
+
+
+@app.get("/api/saved-searches", tags=["Saved searches"], summary="List saved searches")
+def list_saved_searches():
+    return {"items": get_store().list_saved_searches()}
+
+
+@app.post("/api/saved-searches", tags=["Saved searches"], summary="Save a search")
+def create_saved_search(payload: SavedSearchRequest):
+    return get_store().create_saved_search(
+        payload.name.strip(), payload.question.strip(), payload.source_type,
+        payload.uploaded_only, payload.collection_ids,
+    )
+
+
+@app.delete("/api/saved-searches/{search_id}", tags=["Saved searches"], summary="Delete a saved search")
+def delete_saved_search(search_id: str):
+    if not get_store().delete_saved_search(search_id):
+        raise HTTPException(status_code=404, detail="No such saved search.")
+    return {"deleted": search_id}
+
+
 @app.get("/api/collections", tags=["Collections"], summary="List document collections")
 def list_collections():
     return {"items": get_store().list_collections()}

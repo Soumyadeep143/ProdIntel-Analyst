@@ -42,6 +42,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
   const [uploadedOnly, setUploadedOnly] = useState(false)
   const [sourceType, setSourceType] = useState('')
   const [collections, setCollections] = useState([])
+  const [saved, setSaved] = useState([])
   const [scopeId, setScopeId] = useState('')
   const [selectedCitation, setSelectedCitation] = useState(null)
   const [sourceDetail, setSourceDetail] = useState(null)
@@ -98,6 +99,17 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
     }
   }, [])
 
+  const loadSaved = useCallback(async () => {
+    try {
+      const payload = await api.savedSearches()
+      setSaved(payload.items || [])
+    } catch {
+      setSaved([])
+    }
+  }, [])
+
+  useEffect(() => { loadSaved() }, [loadSaved])
+
   useEffect(() => {
     let cancelled = false
     api.collections()
@@ -105,6 +117,36 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
       .catch(() => { if (!cancelled) setCollections([]) })
     return () => { cancelled = true }
   }, [])
+
+  const saveCurrent = useCallback(async () => {
+    const text = input.trim()
+    if (text.length < 3) {
+      notify('Type the question you want to save first.', 'error')
+      return
+    }
+    try {
+      await api.createSavedSearch({
+        name: text.length > 60 ? `${text.slice(0, 57)}...` : text,
+        question: text,
+        source_type: sourceType || null,
+        uploaded_only: uploadedOnly,
+        collection_ids: scopeId ? [scopeId] : [],
+      })
+      await loadSaved()
+      notify('Search saved.')
+    } catch (err) {
+      notify(err.message, 'error')
+    }
+  }, [input, sourceType, uploadedOnly, scopeId, loadSaved, notify])
+
+  const forgetSaved = useCallback(async (id) => {
+    try {
+      await api.deleteSavedSearch(id)
+      await loadSaved()
+    } catch (err) {
+      notify(err.message, 'error')
+    }
+  }, [loadSaved, notify])
 
   const ask = useCallback(async (question) => {
     const text = (question ?? input).trim()
@@ -151,6 +193,14 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
       textareaRef.current?.focus()
     }
   }, [input, pending, sessionId, uploadedOnly, sourceType, scopeId, collections, notify, openCitation, loadHistory])
+
+  const runSaved = useCallback((item) => {
+    setScopeId(item.collection_ids?.[0] || '')
+    setSourceType(item.source_type || '')
+    setUploadedOnly(Boolean(item.uploaded_only))
+    ask(item.question)
+  }, [ask])
+
 
   const onKeyDown = (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
@@ -404,6 +454,9 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
             </button>
           </div>
           <div className="composer-controls">
+            <button type="button" className="chip-toggle" onClick={saveCurrent} title="Save this question and its filters">
+              <Icon name="book" size={12} /> Save search
+            </button>
             <button
               type="button"
               className="chip-toggle"
@@ -455,6 +508,33 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
           <CardHeader title="Evidence" subtitle="The passages behind the answer" icon="quote" />
           <div className="card-body">{evidence}</div>
         </Card>
+        <Card as="section">
+          <CardHeader
+            title="Saved searches"
+            subtitle="Questions you keep coming back to"
+            icon="book"
+            actions={<button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={loadSaved} aria-label="Reload saved searches"><Icon name="refresh" size={12} /></button>}
+          />
+          <div className="card-body">
+            {saved.length ? (
+              <div className="stack" style={{ gap: 2 }}>
+                {saved.map((item) => (
+                  <div className="health-row" key={item.id}>
+                    <button type="button" className="label truncate" style={{ flex: 1, textAlign: 'left', color: 'var(--text)', background: 'none', border: 0 }} onClick={() => runSaved(item)} title="Run this saved search">
+                      {truncate(item.name, 44)}
+                    </button>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => forgetSaved(item.id)} aria-label={`Delete saved search ${item.name}`}>
+                      <Icon name="trash" size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="muted">Nothing saved yet. Type a question and press Save search to keep it with its filters.</p>
+            )}
+          </div>
+        </Card>
+
         <Card as="section">
           <CardHeader
             title="This session"

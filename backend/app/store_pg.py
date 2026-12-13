@@ -145,6 +145,16 @@ CREATE TABLE IF NOT EXISTS collection_documents (
 );
 CREATE INDEX IF NOT EXISTS idx_collection_docs_doc ON collection_documents(document_id);
 
+CREATE TABLE IF NOT EXISTS saved_searches (
+    id             text PRIMARY KEY,
+    name           text NOT NULL,
+    question       text NOT NULL,
+    source_type    text,
+    uploaded_only  boolean DEFAULT false,
+    collection_ids jsonb DEFAULT '[]'::jsonb,
+    created_at     text NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS meta (
     key   text PRIMARY KEY,
     value text
@@ -482,6 +492,35 @@ class PostgresStore:
             return cur.rowcount
 
     # ------------------------------------------------------------------ jobs
+
+
+    # ------------------------------------------------------- saved searches
+    def create_saved_search(self, name: str, question: str, source_type: Optional[str] = None,
+                            uploaded_only: bool = False,
+                            collection_ids: Optional[list[str]] = None) -> dict:
+        search_id = f"ss-{uuid.uuid4().hex[:10]}"
+        stamp = utc_now()
+        ids = collection_ids or []
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(
+                """INSERT INTO saved_searches
+                   (id, name, question, source_type, uploaded_only, collection_ids, created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s)""",
+                (search_id, name, question, source_type, bool(uploaded_only),
+                 json.dumps(ids), stamp),
+            )
+        return {"id": search_id, "name": name, "question": question, "source_type": source_type,
+                "uploaded_only": bool(uploaded_only), "collection_ids": ids, "created_at": stamp}
+
+    def list_saved_searches(self) -> list[dict]:
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute("SELECT * FROM saved_searches ORDER BY created_at DESC")
+            return [dict(row) for row in cur.fetchall()]
+
+    def delete_saved_search(self, search_id: str) -> bool:
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute("DELETE FROM saved_searches WHERE id = %s RETURNING id", (search_id,))
+            return cur.fetchone() is not None
 
     # ----------------------------------------------------------- collections
     def create_collection(self, name: str, description: Optional[str] = None) -> dict:

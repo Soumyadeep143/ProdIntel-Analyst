@@ -72,6 +72,9 @@ async function request(path, { method = 'GET', body, params, timeout = 60000 } =
 }
 
 export const api = {
+  savedSearches: () => request('/api/saved-searches'),
+  createSavedSearch: (body) => request('/api/saved-searches', { method: 'POST', body }),
+  deleteSavedSearch: (id) => request(`/api/saved-searches/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   collections: () => request('/api/collections'),
   createCollection: (body) => request('/api/collections', { method: 'POST', body }),
   collection: (id) => request(`/api/collections/${encodeURIComponent(id)}`),
