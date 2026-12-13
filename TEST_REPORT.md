@@ -61,15 +61,23 @@ A scripted 320×568 run that typed a question into the composer and pressed Ask 
 was verified at that width; the end-to-end ask flow on a phone is **not yet proven in the browser** and is
 the first item to close.
 
-## Cold-start mitigation (shipped, not yet A/B measured)
+## Cold start: handled in the interface, not warmed from behind
 
-`api.warmup()` calls `GET /health` on mount so the free Render instance wakes while the visitor is
-reading, rather than on their first question. It is **shipped and not yet A/B measured**: forcing a cold
-instance means leaving it idle for roughly 15 minutes, and no run since it shipped has had that window.
+The API runs on a free Render instance that spins down after 15 minutes idle and takes about a minute to
+come back. The whole workspace shares 750 free instance-hours a month, and one service held warm around the
+clock would use about 720 of them, so **no keep-warm mechanism exists here on purpose**: no cron ping, no
+self-ping loop, no external uptime checker. Nothing in this project keeps the API awake.
 
-What is measured is the pair either side of it, which is not the same proof:
-- cold instance: `/health` timed out twice at 60s, then answered 200 in 6.1s on the third attempt;
-- warm instance: the full 320x568 ask flow took 13.1s wall clock end to end, 5.9s of it the model call.
+What the interface does instead:
+- the dashboard's own first requests (health and stats) wake the instance, because they are part of the
+  normal page load;
+- the pending answer shows elapsed seconds and, after 6 seconds, says plainly that the API runs on a free
+  instance that sleeps and that the first answer after a quiet spell can take up to a minute;
+- the timeout error names the same cause rather than blaming the network.
+
+Measured, for context rather than as an A/B: a cold `/health` timed out twice at 60s before answering in
+6.1s on the third attempt, and a warm 320x568 ask flow took 13.1s end to end with 5.9s of that in the model.
+The before/after effect of waking earlier has not been measured and is no longer a goal.
 
 ## Build-time prerender
 

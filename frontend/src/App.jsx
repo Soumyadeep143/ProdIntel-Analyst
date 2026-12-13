@@ -107,10 +107,9 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    // The API runs on a free instance that sleeps when idle, and a cold start can
-    // take a minute. Ping it as soon as the app mounts so the wake-up overlaps with
-    // the visitor reading the page rather than landing on their first question.
-    api.warmup().catch(() => {})
+    // The dashboard's own first requests wake the API; there is deliberately no
+    // keep-warm loop, because the free tier shares 750 instance-hours across every
+    // service on the workspace and a 24/7 warm service would exhaust it.
     loadHealth()
     loadSourceTypes()
     const timer = setInterval(loadHealth, 30000)

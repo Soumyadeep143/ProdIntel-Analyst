@@ -72,8 +72,6 @@ async function request(path, { method = 'GET', body, params, timeout = 60000 } =
 }
 
 export const api = {
-  // Wakes the API without touching the model: the free instance sleeps when idle.
-  warmup: () => request('/health', { timeout: 90000 }),
   health: (probe = false) => request('/api/health', { params: probe ? { probe: 'true' } : undefined, timeout: 30000 }),
   systemInfo: () => request('/api/system/info'),
   models: (refresh = false) => request('/api/models', { params: refresh ? { refresh: 'true' } : undefined, timeout: 20000 }),
