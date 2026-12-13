@@ -15,17 +15,21 @@ const BASE = process.argv[2] || 'https://prodintel-analyst.vercel.app'
 const OUT = process.argv[3] || 'qa/screenshots'
 
 const VIEWPORTS = [
+  { label: '320x568', width: 320, height: 568, note: 'small phone' },
   { label: '360x800', width: 360, height: 800, note: 'small Android' },
+  { label: '375x812', width: 375, height: 812, note: 'iPhone X/11 Pro' },
   { label: '390x844', width: 390, height: 844, note: 'iPhone 13/14' },
   { label: '430x932', width: 430, height: 932, note: 'iPhone 15 Pro Max' },
+  { label: '600x960', width: 600, height: 960, note: 'small tablet' },
   { label: '768x1024', width: 768, height: 1024, note: 'iPad portrait' },
-  { label: '1024x768', width: 1024, height: 768, note: 'iPad landscape / small laptop' },
+  { label: '1024x768', width: 1024, height: 768, note: 'iPad landscape' },
+  { label: '1280x800', width: 1280, height: 800, note: 'laptop' },
   { label: '1366x768', width: 1366, height: 768, note: 'standard laptop' },
   { label: '1440x900', width: 1440, height: 900, note: 'MacBook' },
   { label: '1920x1080', width: 1920, height: 1080, note: 'desktop monitor' },
 ]
 
-const VIEWS = ['overview', 'ask', 'knowledge', 'research', 'analytics', 'system']
+const VIEWS = (process.env.QA_VIEWS || 'overview,ask,knowledge,research,analytics,system').split(',').map((v) => v.trim()).filter(Boolean)
 
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_PATH || undefined,
@@ -51,7 +55,7 @@ for (const viewport of VIEWPORTS) {
     await page.goto(`${BASE}/#/${view}`, { waitUntil: 'domcontentloaded', timeout: 90000 })
     // Wait for the view to paint real content rather than a skeleton.
     await page.waitForSelector('.page', { timeout: 60000 }).catch(() => {})
-    await page.waitForTimeout(2200)
+    await page.waitForTimeout(Number(process.env.QA_SETTLE_MS || 2200))
 
     const layout = await page.evaluate(() => {
       const doc = document.documentElement
