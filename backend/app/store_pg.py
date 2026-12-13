@@ -203,8 +203,9 @@ class PostgresStore:
                 """
                 INSERT INTO documents (id, source_type, title, body, author, created_at, tags,
                                        related_ids, dataset, session_id, content_sha, char_count,
-                                       chunk_count, ingested_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s, %s)
+                                       chunk_count, ingested_at, status, version, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s, %s,
+                        'indexed', 1, %s)
                 ON CONFLICT (id) DO UPDATE SET
                     source_type = EXCLUDED.source_type, title = EXCLUDED.title,
                     body = EXCLUDED.body, author = EXCLUDED.author,
@@ -212,13 +213,16 @@ class PostgresStore:
                     related_ids = EXCLUDED.related_ids, dataset = EXCLUDED.dataset,
                     session_id = EXCLUDED.session_id, content_sha = EXCLUDED.content_sha,
                     char_count = EXCLUDED.char_count, chunk_count = EXCLUDED.chunk_count,
-                    ingested_at = EXCLUDED.ingested_at
+                    ingested_at = EXCLUDED.ingested_at, status = 'indexed',
+                    version = CASE WHEN %s THEN documents.version + 1 ELSE documents.version END,
+                    updated_at = EXCLUDED.updated_at
                 """,
                 (
                     doc_id, str(doc.get("source_type") or "document"), title, body,
                     doc.get("author") or "", doc.get("created_at") or utc_now(),
                     json.dumps(tags), json.dumps(doc.get("related_ids") or []), dataset,
-                    session_id, content_sha(body), len(body), len(chunks), utc_now(),
+                    session_id, content_sha(body), len(body), len(chunks), utc_now(), utc_now(),
+                    bool(bump_version),
                 ),
             )
             for index, (text, start, end) in enumerate(chunks):
@@ -244,6 +248,18 @@ class PostgresStore:
         with self.conn() as c, c.cursor() as cur:
             cur.execute("DELETE FROM documents WHERE id = %s RETURNING id", (doc_id,))
             return cur.fetchone() is not None
+
+    def set_document_status(self, doc_id: str, status: str) -> bool:
+        """Move a document through the ingestion lifecycle.
+
+        States: queued -> processing -> indexed | failed, plus archived.
+        """
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(
+                "UPDATE documents SET status = %s, updated_at = %s WHERE id = %s",
+                (status, utc_now(), doc_id),
+            )
+            return cur.rowcount > 0
 
     def get_document(self, doc_id: str, include_chunks: bool = False) -> Optional[dict]:
         with self.conn() as c, c.cursor() as cur:
