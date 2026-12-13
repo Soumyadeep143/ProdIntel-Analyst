@@ -146,3 +146,16 @@ def test_lifecycle_status_can_move(client, store):
     assert store.set_document_status(doc_id, "archived") is True
     assert client.get(f"/api/documents/{doc_id}").json()["status"] == "archived"
     store.set_document_status(doc_id, "indexed")
+
+
+def test_upload_over_the_configured_limit_is_rejected(client, monkeypatch):
+    """The upload cap comes from configuration and is enforced before parsing."""
+    from dataclasses import replace
+
+    import app.main as main
+
+    monkeypatch.setattr(main, "settings", replace(main.settings, max_upload_mb=1))
+    payload = b"x" * (1_200_000)
+    response = client.post("/api/documents/upload", files={"file": ("big.txt", payload, "text/plain")})
+    assert response.status_code == 413
+    assert "MB limit" in response.json()["detail"]

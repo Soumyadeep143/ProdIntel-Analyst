@@ -56,3 +56,28 @@ horizontally with no mobile alternative; the drawer was 94vw with no focus trap.
 After: measured at 12 viewports (320 → 1920) across Overview, Ask and Knowledge with zero horizontal
 overflow and zero console errors, and at 320×568 across all six views with zero overflow.
 See `RESPONSIVE_TEST_REPORT.md`.
+
+---
+
+## P0 progress (updated 13 Dec, 20:00 IST)
+
+| # | P0 item | Status | Evidence |
+| --- | --- | --- | --- |
+| 1 | Ingestion lifecycle states (queued / processing / indexed / failed / archived) | PARTIAL | `documents.status` column added by an additive migration, defaults to `indexed`; `set_document_status()` moves a row through every state; upsert writes `indexed`; `tests/test_ingest.py::test_lifecycle_status_can_move`. Not yet driven end to end by the upload path, and the listing does not filter archived rows. |
+| 2 | File validation and configurable upload limits | PASS | Extension allow-list, 1–10 MB cap from `MAX_UPLOAD_MB`, empty/short-text rejection, all before parsing. Tests: `test_upload_rejects_unsupported_type`, `test_upload_rejects_empty_and_short_text`, `test_upload_over_the_configured_limit_is_rejected` (413). Limits published by `/api/system/info`. |
+| 3 | Duplicate document detection | PASS | `test_upload_rejects_duplicate_content` (409, names the existing id and title); success payload carries `duplicate_of: null`. |
+| 4 | Re-indexing and document versioning | PASS | `POST /api/documents/{id}/reindex` rebuilds chunks, bumps `version`, reports previous version and chunk counts; `test_reindex_bumps_the_version_and_rebuilds_chunks`, `test_reindex_unknown_document_is_a_404`. Migration safety proven on a legacy database: `tests/test_migration.py`. |
+| 5 | Deletion that removes chunks and embeddings, verified at the database | PASS | `test_delete_removes_chunks_from_the_database` asserts the chunk rows are gone and the counts drop, not just the list entry. |
+| 6 | Index consistency checks | PASS | `GET /api/index/consistency` compares declared chunk counts with the chunk table and lists documents with no chunks; `test_index_consistency_reports_a_missing_chunk_row`. |
+| 7 | Ingestion error reporting | PASS | Every run stores `status`, `errors[]` and `detail`; `/api/ingest/jobs` returns them and the knowledge-base log shows the error count expandable to the messages. |
+| 8 | Background ingestion for large documents | NOT STARTED | Uploads are indexed synchronously; a 10 MB file blocks the request. |
+
+Every answer stays traceable to retrieved evidence, and the API still returns the retrieved
+documents with a model failure rather than inventing an answer (`test_query_reports_llm_failure_with_evidence`).
+Direct evidence versus model interpretation is shown in the UI: the answer is rendered from the model,
+and the cited passages are listed beneath it with the terms that matched.
+
+**Migration policy.** Additive only: new columns with defaults, `ALTER TABLE ... ADD COLUMN` guarded by a
+`PRAGMA table_info` check on SQLite and `ADD COLUMN IF NOT EXISTS` on Postgres. Nothing destructive runs
+against the live database. The Postgres path cannot be executed in this environment, so its six tests stay
+skipped rather than being reported as passing.
