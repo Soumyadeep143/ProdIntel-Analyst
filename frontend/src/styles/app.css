@@ -823,17 +823,3 @@ button.health-row:hover { background: rgba(151, 168, 194, 0.05); }
    runtime: the app shell no longer ships a 43kB animation library. */
 .page-enter { animation: page-in 240ms var(--ease-out) both; }
 @keyframes page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-
-/* ---------------------------------------------------- loading-state layout ---
-   Heights measured on the loaded overview so the skeleton reserves exactly the
-   space the real blocks take: nothing may grow when data arrives. */
-.skeleton-hero { min-height: 480px; }
-.skeleton-kpi-row .kpi { min-height: 118px; }
-.skeleton-charts { min-height: 476px; }
-.skeleton-split { min-height: 516px; }
-@media (max-width: 900px) {
-  .skeleton-hero { min-height: 420px; }
-  .skeleton-kpi-row .kpi { min-height: 130px; }
-  .skeleton-charts { min-height: 520px; }
-  .skeleton-split { min-height: 787px; }
-}
