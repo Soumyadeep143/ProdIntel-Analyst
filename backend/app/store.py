@@ -206,6 +206,21 @@ class Store:
                     score    REAL
                 );
 
+                CREATE TABLE IF NOT EXISTS collections (
+                    id          TEXT PRIMARY KEY,
+                    name        TEXT NOT NULL,
+                    description TEXT,
+                    created_at  TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS collection_documents (
+                    collection_id TEXT NOT NULL,
+                    document_id   TEXT NOT NULL,
+                    added_at      TEXT NOT NULL,
+                    PRIMARY KEY (collection_id, document_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_collection_docs_doc ON collection_documents(document_id);
+
                 CREATE TABLE IF NOT EXISTS ingest_jobs (
                     id          TEXT PRIMARY KEY,
                     kind        TEXT NOT NULL,
@@ -587,6 +602,84 @@ class Store:
             return cursor.rowcount
 
     # ------------------------------------------------------------------ jobs
+
+    # ----------------------------------------------------------- collections
+    def create_collection(self, name: str, description: Optional[str] = None) -> dict:
+        collection_id = f"col-{uuid.uuid4().hex[:10]}"
+        stamp = utc_now()
+        with self.conn() as c:
+            c.execute(
+                "INSERT INTO collections (id, name, description, created_at) VALUES (?, ?, ?, ?)",
+                (collection_id, name, description, stamp),
+            )
+        return {"id": collection_id, "name": name, "description": description,
+                "created_at": stamp, "document_count": 0}
+
+    def list_collections(self) -> list[dict]:
+        with self.conn() as c:
+            rows = c.execute(
+                """SELECT c.*, (SELECT count(*) FROM collection_documents cd
+                                 WHERE cd.collection_id = c.id) AS document_count
+                   FROM collections c ORDER BY c.created_at DESC"""
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_collection(self, collection_id: str) -> Optional[dict]:
+        with self.conn() as c:
+            row = c.execute("SELECT * FROM collections WHERE id = ?", (collection_id,)).fetchone()
+            if not row:
+                return None
+            collection = dict(row)
+            items = c.execute(
+                """SELECT d.id, d.title, d.source_type, d.status, cd.added_at
+                   FROM collection_documents cd JOIN documents d ON d.id = cd.document_id
+                   WHERE cd.collection_id = ? ORDER BY cd.added_at""",
+                (collection_id,),
+            ).fetchall()
+        collection["documents"] = [dict(item) for item in items]
+        collection["document_count"] = len(collection["documents"])
+        return collection
+
+    def delete_collection(self, collection_id: str) -> bool:
+        with self.conn() as c:
+            c.execute("DELETE FROM collection_documents WHERE collection_id = ?", (collection_id,))
+            cursor = c.execute("DELETE FROM collections WHERE id = ?", (collection_id,))
+        return cursor.rowcount > 0
+
+    def add_document_to_collection(self, collection_id: str, document_id: str) -> bool:
+        with self.conn() as c:
+            if not c.execute("SELECT 1 FROM collections WHERE id = ?", (collection_id,)).fetchone():
+                return False
+            if not c.execute("SELECT 1 FROM documents WHERE id = ?", (document_id,)).fetchone():
+                return False
+            c.execute(
+                """INSERT INTO collection_documents (collection_id, document_id, added_at)
+                   VALUES (?, ?, ?) ON CONFLICT DO NOTHING""",
+                (collection_id, document_id, utc_now()),
+            )
+        return True
+
+    def remove_document_from_collection(self, collection_id: str, document_id: str) -> bool:
+        with self.conn() as c:
+            cursor = c.execute(
+                "DELETE FROM collection_documents WHERE collection_id = ? AND document_id = ?",
+                (collection_id, document_id),
+            )
+        return cursor.rowcount > 0
+
+    def collection_document_ids(self, collection_ids: list[str]) -> set[str]:
+        """The documents a caller is allowed to see for the given collections."""
+        if not collection_ids:
+            return set()
+        placeholders = ",".join("?" for _ in collection_ids)
+        with self.conn() as c:
+            rows = c.execute(
+                f"SELECT DISTINCT document_id FROM collection_documents "
+                f"WHERE collection_id IN ({placeholders})",
+                tuple(collection_ids),
+            ).fetchall()
+        return {row["document_id"] for row in rows}
+
     def create_ingest_job(self, kind: str, document_id: Optional[str] = None) -> str:
         job_id = f"ing-{uuid.uuid4().hex[:12]}"
         with self.conn() as c:
