@@ -24,17 +24,24 @@ A question goes through four steps:
 
 ## Storage
 
-One SQLite file (`DATA_DIR/prodintel.sqlite3`, WAL mode) holds everything: documents,
-chunks, the FTS index, vectors, query history, ingestion and research jobs, session
-memory. There is no separate vector service to keep in sync.
+Two interchangeable backends, chosen by `DATABASE_URL`:
+
+* **SQLite** (default, local development): one file (`DATA_DIR/prodintel.sqlite3`, WAL
+  mode) holds documents, chunks, the FTS5 index, vectors, history, jobs and memory.
+* **Postgres + pgvector** (`app/store_pg.py`): the same tables in Postgres, lexical
+  ranking through `ts_rank_cd` over a GIN-indexed `tsvector`, and term vectors in a
+  `vector(256)` column ranked by cosine distance. The schema is created on connect.
+
+There is no separate vector service to keep in sync in either case.
 
 Startup is additive: `CREATE TABLE IF NOT EXISTS` plus an `INSERT OR IGNORE` schema
 version row. Nothing is deleted on boot. When the database holds no documents and
 `SEED_ON_STARTUP` is on, the bundled sample corpus is indexed so the app is never
 empty.
 
-`Store` is the only module that touches SQL, so replacing SQLite with another engine
-means reimplementing that class, not the routes.
+`app/store.py` and `app/store_pg.py` are the only modules that touch SQL. Both expose
+the same methods, and `build_store()` picks one, so the routes never know which backend
+is live.
 
 ## Model selection
 

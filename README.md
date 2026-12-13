@@ -34,7 +34,7 @@ code and still hands back the evidence it found.
 
 ## Stack
 
-- **Backend:** FastAPI, SQLite (FTS5 for BM25 plus stored term vectors), httpx to Groq's OpenAI-compatible API, pypdf for PDFs.
+- **Backend:** FastAPI, SQLite (FTS5 for BM25 plus stored term vectors) or Postgres + pgvector, httpx to Groq's OpenAI-compatible API, pypdf for PDFs.
 - **Model:** resolved at runtime from the models the supplied Groq key can actually list. `openai/gpt-oss-120b` is preferred; `GROQ_MODEL` pins a specific model.
 - **Frontend:** React 19 + Vite, hand-written CSS design system, inline SVG charts, no UI framework.
 - **Hosting:** Render (API, free plan) and Vercel (dashboard).
@@ -84,7 +84,8 @@ so a fresh clone answers questions immediately.
 | `GROQ_API_KEY` | yes | – | Groq API key used for answers and research. |
 | `GROQ_MODEL` | no | auto | Pin a model. Otherwise the first available model from `GROQ_MODEL_PREFERENCE` is used. |
 | `GROQ_MODEL_PREFERENCE` | no | `openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b,llama-3.1-8b-instant` | Ordered fallback list. |
-| `DATA_DIR` | no | `backend/data` | Directory holding `prodintel.sqlite3`. Point at a mounted volume for durable storage. |
+| `DATABASE_URL` | no | – | Postgres connection string. When set, documents, vectors and history live in Postgres (pgvector) and survive restarts. SQLite is used when it is absent. |
+| `DATA_DIR` | no | `backend/data` | Directory holding `prodintel.sqlite3` when no `DATABASE_URL` is set. Point at a mounted volume for durable SQLite storage. |
 | `DURABLE_STORAGE` | no | `0` | Set to `1` when `DATA_DIR` is on persistent storage; `/api/health` reports it. |
 | `SEED_ON_STARTUP` | no | `1` | Seed the sample corpus when the database has no documents. Existing documents are never cleared. |
 | `ALLOWED_ORIGINS` | no | `*` | Comma-separated CORS origins. |
@@ -126,6 +127,21 @@ success, the no-evidence path, model failure mapping, history persistence, retri
 filters, research job lifecycle and the evaluation baseline. The LLM is stubbed in
 tests, so they run offline.
 
+## Storage backends
+
+`DATABASE_URL` selects the backend; everything else stays the same.
+
+| | SQLite (default) | Postgres (`DATABASE_URL`) |
+| --- | --- | --- |
+| Documents, chunks, history, jobs, memory | one file, WAL mode | tables |
+| Lexical ranking | FTS5 `bm25()` | `ts_rank_cd` over a GIN `tsvector` index |
+| Term vectors | BLOB column, cosine in Python | `vector(256)` column, pgvector cosine, HNSW index |
+| Durability | the file's filesystem | the database server |
+
+The Postgres schema is created on connect (`CREATE EXTENSION IF NOT EXISTS vector`
+plus the tables), so a fresh database needs no migration step. Point
+`TEST_DATABASE_URL` at a scratch database to run the backend tests for it.
+
 ## Deployment
 
 **Render (API).** `render.yaml` describes a Python web service with root directory
@@ -141,12 +157,11 @@ both services.
 
 ## Known limitations
 
-- **Durability on the free plan.** Render's free web service wipes its filesystem on
-  every spin-down, so uploaded documents do not survive a restart and the service
-  re-seeds the sample corpus on boot. The storage layer is a single SQLite file behind
-  one module: point `DATA_DIR` at a persistent disk (Render disks require a paid
-  instance) or swap the store for an external database, then set `DURABLE_STORAGE=1`.
-  `/api/health` reports the real mode, and the UI shows it.
+- **Durability depends on the backend.** With `DATABASE_URL` set, everything lives in
+  Postgres and survives restarts and redeploys; `/api/health` reports `durable`. Without
+  it, Render's free web service wipes its filesystem on every spin-down, so uploads are
+  lost and the service re-seeds the sample corpus on boot (`ephemeral`). The UI shows
+  which mode is live rather than implying durability.
 - **Retrieval is lexical, not embedding-based.** BM25 over SQLite FTS5 fused with
   hashed term vectors. This is deliberate: an embedding model does not fit in a 512 MB
   free instance. Paraphrase-heavy questions rely on the term-vector signal, which is
