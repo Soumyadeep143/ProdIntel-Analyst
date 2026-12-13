@@ -3,6 +3,7 @@ import { api } from '../api.js'
 import Icon from '../components/icons.jsx'
 import { Badge, Card, CardHeader, EmptyState, ErrorState, Skeleton, Spinner } from '../components/ui.jsx'
 import KnowledgeMap from '../components/KnowledgeMap.jsx'
+import Collections from '../components/Collections.jsx'
 import { compactNumber, relativeTime, sourceLabel } from '../lib/format.js'
 
 const PAGE_SIZE = 12
@@ -166,6 +167,8 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
         </div>
       </Card>
 
+
+      <Collections documents={allDocuments} notify={notify} />
       <Card as="section">
         <div className="toolbar">
           <div className="search-field">
