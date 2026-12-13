@@ -86,6 +86,7 @@ export default function DocumentPanel({ docId, onClose, onOpenDocument, notify, 
             <dt>Indexed</dt><dd>{dateTime(document.ingested_at)}</dd>
             <dt>Size</dt><dd>{document.char_count} characters</dd>
             <dt>Tags</dt><dd>{(document.tags || []).join(', ') || '—'}</dd>
+            <dt>Status</dt><dd>{document.status || 'indexed'}{document.version ? ` · version ${document.version}` : ''}</dd>
           </dl>
 
           <div className="row" style={{ gap: 8 }}>

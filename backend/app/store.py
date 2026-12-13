@@ -156,7 +156,10 @@ class Store:
                     content_sha  TEXT,
                     char_count   INTEGER DEFAULT 0,
                     chunk_count  INTEGER DEFAULT 0,
-                    ingested_at  TEXT NOT NULL
+                    ingested_at  TEXT NOT NULL,
+                    status       TEXT NOT NULL DEFAULT 'indexed',
+                    version      INTEGER NOT NULL DEFAULT 1,
+                    updated_at   TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_documents_dataset ON documents(dataset);
                 CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_type);
@@ -249,8 +252,36 @@ class Store:
             c.execute(
                 "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,)
             )
+            self._migrate_lifecycle_columns(c)
 
     # ------------------------------------------------------------- documents
+    def _migrate_lifecycle_columns(self, c) -> None:
+        """Additive migration for document lifecycle tracking.
+
+        Databases created before these columns existed keep working: the columns
+        are added with defaults, so every existing row reads as an indexed
+        document at version 1.
+        """
+        columns = {row["name"] for row in c.execute("PRAGMA table_info(documents)").fetchall()}
+        if "status" not in columns:
+            c.execute("ALTER TABLE documents ADD COLUMN status TEXT NOT NULL DEFAULT 'indexed'")
+        if "version" not in columns:
+            c.execute("ALTER TABLE documents ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+        if "updated_at" not in columns:
+            c.execute("ALTER TABLE documents ADD COLUMN updated_at TEXT")
+
+    def set_document_status(self, doc_id: str, status: str) -> bool:
+        """Move a document through the ingestion lifecycle.
+
+        States: queued -> processing -> indexed | failed, plus archived.
+        """
+        with self.conn() as c:
+            cursor = c.execute(
+                "UPDATE documents SET status = ?, updated_at = ? WHERE id = ?",
+                (status, utc_now(), doc_id),
+            )
+        return cursor.rowcount > 0
+
     def upsert_document(self, doc: dict, dataset: str, session_id: Optional[str] = None) -> dict:
         doc_id = str(doc["id"]).strip()
         body = str(doc.get("body") or "")
@@ -262,15 +293,16 @@ class Store:
                 """
                 INSERT INTO documents (id, source_type, title, body, author, created_at, tags,
                                        related_ids, dataset, session_id, content_sha, char_count,
-                                       chunk_count, ingested_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                       chunk_count, ingested_at, status, version, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'indexed', 1, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     source_type=excluded.source_type, title=excluded.title, body=excluded.body,
                     author=excluded.author, created_at=excluded.created_at, tags=excluded.tags,
                     related_ids=excluded.related_ids, dataset=excluded.dataset,
                     session_id=excluded.session_id, content_sha=excluded.content_sha,
                     char_count=excluded.char_count, chunk_count=excluded.chunk_count,
-                    ingested_at=excluded.ingested_at
+                    ingested_at=excluded.ingested_at, status='indexed',
+                    version=documents.version + 1, updated_at=excluded.updated_at
                 """,
                 (
                     doc_id,
@@ -286,6 +318,7 @@ class Store:
                     content_sha(body),
                     len(body),
                     len(chunks),
+                    utc_now(),
                     utc_now(),
                 ),
             )

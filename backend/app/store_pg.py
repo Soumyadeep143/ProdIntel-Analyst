@@ -45,8 +45,14 @@ CREATE TABLE IF NOT EXISTS documents (
     content_sha  text,
     char_count   integer DEFAULT 0,
     chunk_count  integer DEFAULT 0,
-    ingested_at  text NOT NULL
+    ingested_at  text NOT NULL,
+    status       text NOT NULL DEFAULT 'indexed',
+    version      integer NOT NULL DEFAULT 1,
+    updated_at   text
 );
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'indexed';
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 1;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS updated_at text;
 CREATE INDEX IF NOT EXISTS idx_documents_dataset ON documents(dataset);
 CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_type);
 CREATE INDEX IF NOT EXISTS idx_documents_sha ON documents(content_sha);

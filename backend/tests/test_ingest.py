@@ -109,3 +109,40 @@ def test_index_consistency_reports_a_missing_chunk_row(client, store):
 
     # Put the corpus back for the tests that follow.
     client.post("/api/ingest", json={"mode": "sample"})
+
+
+def test_documents_carry_a_lifecycle_status_and_version(client):
+    listing = client.get("/api/documents", params={"limit": 1}).json()
+    doc = client.get(f"/api/documents/{listing['items'][0]['id']}").json()
+    assert doc["status"] == "indexed"
+    assert int(doc["version"]) >= 1
+
+
+def test_reindex_bumps_the_version_and_rebuilds_chunks(client, store):
+    listing = client.get("/api/documents", params={"limit": 1}).json()
+    doc_id = listing["items"][0]["id"]
+    before = client.get(f"/api/documents/{doc_id}").json()
+
+    response = client.post(f"/api/documents/{doc_id}/reindex")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["version"] == before["version"] + 1
+    assert body["previous_version"] == before["version"]
+    assert body["chunks"] == before["chunk_count"]
+
+    after = client.get(f"/api/documents/{doc_id}").json()
+    assert after["status"] == "indexed"
+    assert after["chunk_count"] == before["chunk_count"]
+    assert client.get("/api/index/consistency").json()["consistent"] is True
+
+
+def test_reindex_unknown_document_is_a_404(client):
+    assert client.post("/api/documents/nope-not-here/reindex").status_code == 404
+
+
+def test_lifecycle_status_can_move(client, store):
+    listing = client.get("/api/documents", params={"limit": 1}).json()
+    doc_id = listing["items"][0]["id"]
+    assert store.set_document_status(doc_id, "archived") is True
+    assert client.get(f"/api/documents/{doc_id}").json()["status"] == "archived"
+    store.set_document_status(doc_id, "indexed")

@@ -362,6 +362,38 @@ def list_documents(
     )
 
 
+@app.post("/api/documents/{doc_id}/reindex", tags=["Documents"], summary="Re-chunk and re-index one document")
+def reindex_document(doc_id: str):
+    """Rebuild a document's chunks from its stored body.
+
+    This is the recovery path for an index that drifted: it deletes the existing
+    chunks and writes them again, bumps the document version, and reports what
+    changed. It does not touch the body, so the evidence stays the same.
+    """
+    store = get_store()
+    existing = store.get_document(doc_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"No document with id {doc_id}.")
+    previous_version = int(existing.get("version") or 1)
+    previous_chunks = int(existing.get("chunk_count") or 0)
+    store.set_document_status(doc_id, "processing")
+    try:
+        result = store.upsert_document(existing, dataset=existing.get("dataset") or "upload",
+                                       session_id=existing.get("session_id"))
+    except Exception as exc:
+        store.set_document_status(doc_id, "failed")
+        raise HTTPException(status_code=500, detail=f"Re-index failed: {exc}") from exc
+    refreshed = store.get_document(doc_id)
+    return {
+        "id": doc_id,
+        "status": refreshed.get("status") if refreshed else "indexed",
+        "version": int(refreshed.get("version") or previous_version + 1) if refreshed else previous_version + 1,
+        "previous_version": previous_version,
+        "chunks": result["chunks"],
+        "previous_chunks": previous_chunks,
+    }
+
+
 @app.get("/api/documents/{doc_id}", tags=["Documents"], summary="Read one document")
 def get_document(doc_id: str):
     document = get_store().get_document(doc_id, include_chunks=True)
