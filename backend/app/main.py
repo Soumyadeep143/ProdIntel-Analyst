@@ -257,8 +257,13 @@ def system_info():
         "version": __version__,
         "python": platform.python_version(),
         "storage": settings.storage_report(),
+        "backend": settings.backend,
         "retrieval": {
-            "method": "BM25 (SQLite FTS5) fused with hashed term vectors via reciprocal rank fusion",
+            "method": (
+                "Postgres full-text (ts_rank_cd) fused with pgvector cosine term vectors"
+                if settings.backend == "postgres"
+                else "BM25 (SQLite FTS5) fused with hashed term vectors"
+            ),
             "top_k": settings.retrieval_top_k,
             "chunk_size": settings.chunk_size,
             "chunk_overlap": settings.chunk_overlap,
