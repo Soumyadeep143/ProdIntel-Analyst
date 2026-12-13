@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api.js'
 import Icon from '../components/icons.jsx'
 import Markdown from '../lib/markdown.jsx'
+import { answerReport, reportFilename } from '../lib/report.js'
 import { Badge, Banner, Card, CardHeader, EmptyState, ErrorState, Sheet, Skeleton, Spinner } from '../components/ui.jsx'
 import { ms, relativeTime, sourceLabel, truncate } from '../lib/format.js'
 
@@ -252,6 +253,21 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
     }
   }
 
+  const exportReport = (question, message) => {
+    const generatedAt = new Date()
+    const text = answerReport({ question, message, scope: message.scope || '', pinned, generatedAt })
+    const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = reportFilename(generatedAt)
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    notify('Report downloaded with its evidence.')
+  }
+
   const copyAnswer = async (text) => {
     try {
       await navigator.clipboard.writeText(text)
@@ -407,6 +423,17 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
                         {message.usage?.total_tokens ? (<><span>·</span><span>{message.usage.total_tokens} tokens</span></>) : null}
                         <button type="button" className="btn btn-ghost btn-sm spacer" onClick={() => copyAnswer(message.text)}>
                           <Icon name="copy" size={12} /> Copy
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => exportReport(
+                            messages.slice(0, index).reverse().find((item) => item.role === 'user')?.text || '',
+                            message,
+                          )}
+                          title="Download this answer with the passages it cites"
+                        >
+                          <Icon name="download" size={12} /> Report
                         </button>
                       </div>
                       {message.citations.length ? (
