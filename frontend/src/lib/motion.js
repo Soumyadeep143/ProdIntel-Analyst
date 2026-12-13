@@ -20,41 +20,100 @@ export function useReducedMotion() {
   return reduced
 }
 
-// Reveals an element once it scrolls into view by flipping data-revealed.
-export function useReveal({ threshold = 0.15, once = true } = {}) {
+// Scroll reveals.
+//
+// The previous version observed one node from a mount-time effect, and elements built
+// with revealProps() had no observer at all. Both left real content at opacity 0 for
+// ever: the corpus map mounts only after its data arrives, and the kpi grid carries
+// data-reveal but nothing ever flipped it. One revealer now owns every [data-reveal]
+// node, including ones added later, so the hidden state cannot outlive the wiring.
+const NEAR_VIEWPORTS = 1.5
+const FAIL_OPEN_MS = 2500
+
+let started = false
+const firstSeen = new WeakMap()
+
+function revealNow(node) {
+  node.dataset.revealed = 'true'
+}
+
+function startRevealer() {
+  if (started || typeof window === 'undefined' || typeof document === 'undefined') return
+  started = true
+
+  if (prefersReducedMotion() || typeof IntersectionObserver === 'undefined') {
+    document.querySelectorAll('[data-reveal]').forEach(revealNow)
+    return
+  }
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          revealNow(entry.target)
+          observer.unobserve(entry.target)
+        }
+      })
+    },
+    { threshold: 0.15, rootMargin: '0px 0px -40px 0px' },
+  )
+
+  const register = (node) => {
+    if (!node || node.nodeType !== 1 || !node.matches('[data-reveal]')) return
+    if (node.dataset.revealed === 'true') return
+    if (!firstSeen.has(node)) firstSeen.set(node, Date.now())
+    observer.observe(node)
+  }
+
+  const registerTree = (root) => {
+    if (!root || root.nodeType !== 1) return
+    register(root)
+    root.querySelectorAll('[data-reveal]').forEach(register)
+  }
+
+  registerTree(document.body)
+  // Nodes that mount later, which is exactly what the corpus map does once its data
+  // arrives, are observed as they appear instead of being missed by a one-off pass.
+  new MutationObserver((records) => {
+    records.forEach((record) => record.addedNodes.forEach(registerTree))
+  }).observe(document.body, { childList: true, subtree: true })
+
+  // Safety net, scoped to what the visitor is actually looking at: a block within one
+  // and a half viewports that is still hidden after 2.5s is shown, while blocks further
+  // down keep their animation until the visitor scrolls near them.
+  const sweep = () => {
+    const viewport = window.innerHeight || 800
+    let remaining = 0
+    document.querySelectorAll('[data-reveal]:not([data-revealed="true"])').forEach((node) => {
+      // A node React reused from the loading tree never arrives as an addedNode, so the
+      // MutationObserver cannot see it. Pick it up here and give it an age to fail open on.
+      if (!firstSeen.has(node)) {
+        firstSeen.set(node, Date.now())
+        observer.observe(node)
+      }
+      const rect = node.getBoundingClientRect()
+      const near = rect.top < viewport * NEAR_VIEWPORTS && rect.bottom > -viewport * 0.5
+      const age = Date.now() - (firstSeen.get(node) || Date.now())
+      if (near && age >= FAIL_OPEN_MS) revealNow(node)
+      else remaining += 1
+    })
+    if (remaining === 0 && timer) {
+      clearInterval(timer)
+      timer = null
+    }
+  }
+  let timer = setInterval(sweep, 1200)
+  window.addEventListener('scroll', sweep, { passive: true })
+  window.addEventListener('resize', sweep, { passive: true })
+}
+
+// Kept for callers that attach a ref; the shared revealer does the work.
+export function useReveal() {
   const ref = useRef(null)
   useEffect(() => {
-    const node = ref.current
-    if (!node) return undefined
-    if (prefersReducedMotion() || typeof IntersectionObserver === 'undefined') {
-      node.dataset.revealed = 'true'
-      return undefined
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.dataset.revealed = 'true'
-            if (once) observer.unobserve(entry.target)
-          } else if (!once) {
-            entry.target.dataset.revealed = 'false'
-          }
-        })
-      },
-      { threshold, rootMargin: '0px 0px -40px 0px' },
-    )
-    observer.observe(node)
-    // Fail open. A reveal that never fires hides content for ever, which is exactly
-    // what happened to the corpus map: the card sat at opacity 0 for every visitor.
-    // If the observer has not reported this node shortly after mount, show it anyway.
-    const failsafe = setTimeout(() => {
-      if (node.dataset.revealed !== 'true') node.dataset.revealed = 'true'
-    }, 2500)
-    return () => {
-      clearTimeout(failsafe)
-      observer.disconnect()
-    }
-  }, [threshold, once])
+    startRevealer()
+    return undefined
+  }, [])
   return ref
 }
 
@@ -120,3 +179,11 @@ export const revealProps = (index = 0) => ({
   'data-reveal': '',
   style: { '--reveal-delay': `${Math.min(index * 55, 320)}ms` },
 })
+
+// Called once from the app shell so a view that only uses revealProps() still reveals.
+export function useRevealer() {
+  useEffect(() => {
+    startRevealer()
+    return undefined
+  }, [])
+}

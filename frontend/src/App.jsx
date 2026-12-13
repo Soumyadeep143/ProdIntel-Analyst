@@ -3,7 +3,7 @@ import { API_BASE, api } from './api.js'
 import Icon from './components/icons.jsx'
 import { Badge, Pill, Skeleton, Toasts } from './components/ui.jsx'
 import DocumentPanel from './components/DocumentPanel.jsx'
-import { useReducedMotion } from './lib/motion.js'
+import { useReducedMotion, useRevealer } from './lib/motion.js'
 import { relativeTime } from './lib/format.js'
 
 const Overview = lazy(() => import('./views/Overview.jsx'))
@@ -51,6 +51,8 @@ function ViewFallback() {
 }
 
 export default function App() {
+  // One revealer owns every [data-reveal] node, including ones that mount later.
+  useRevealer()
   const [view, setView] = useState(readRoute)
   const [health, setHealth] = useState(null)
   const [healthError, setHealthError] = useState(null)
