@@ -14,7 +14,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 const BASE = process.argv[2] || 'https://prodintel-analyst.vercel.app'
 const OUT = process.argv[3] || 'qa/screenshots'
 
-const VIEWPORTS = [
+let VIEWPORTS = [
   { label: '320x568', width: 320, height: 568, note: 'small phone' },
   { label: '360x800', width: 360, height: 800, note: 'small Android' },
   { label: '375x812', width: 375, height: 812, note: 'iPhone X/11 Pro' },
@@ -28,6 +28,11 @@ const VIEWPORTS = [
   { label: '1440x900', width: 1440, height: 900, note: 'MacBook' },
   { label: '1920x1080', width: 1920, height: 1080, note: 'desktop monitor' },
 ]
+
+const ONLY_VIEWPORTS = process.env.QA_VIEWPORTS
+  ? process.env.QA_VIEWPORTS.split(',').map((v) => v.trim()).filter(Boolean)
+  : null
+if (ONLY_VIEWPORTS) VIEWPORTS = VIEWPORTS.filter((v) => ONLY_VIEWPORTS.includes(v.label))
 
 const VIEWS = (process.env.QA_VIEWS || 'overview,ask,knowledge,research,analytics,system').split(',').map((v) => v.trim()).filter(Boolean)
 
@@ -70,12 +75,15 @@ for (const viewport of VIEWPORTS) {
     const dataStarted = Date.now()
     let dataLoaded = false
     try {
-      await page.waitForFunction(() => {
+      // Views that show metrics must show a real number, not a dash: skeletons
+      // clearing is not the same as data arriving.
+      const dataView = ['overview', 'knowledge', 'analytics', 'system'].includes(view)
+      await page.waitForFunction((needsNumbers) => {
         const skeletons = document.querySelectorAll('[aria-busy="true"], .skeleton').length
         const numbered = [...document.querySelectorAll('.kpi-value, .stat-value, .metric-value')]
           .some((el) => /\d/.test(el.textContent || ''))
-        return skeletons === 0 || numbered
-      }, { timeout: Number(process.env.QA_DATA_TIMEOUT || 45000), polling: 250 })
+        return needsNumbers ? numbered : skeletons === 0
+      }, dataView, { timeout: Number(process.env.QA_DATA_TIMEOUT || 45000), polling: 250 })
       dataLoaded = true
     } catch { dataLoaded = false }
     const dataWaitMs = Date.now() - dataStarted
