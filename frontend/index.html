@@ -58,9 +58,31 @@
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
       }
     </script>
+    <style>
+      /* Static first paint. The app is a client-rendered SPA, so without this the
+         largest element only exists after React mounts. This shell is replaced the
+         moment React renders, and it says what it is rather than faking content. */
+      #boot { min-height: 100dvh; display: grid; place-items: center; padding: 32px 20px;
+        background: radial-gradient(1100px 620px at 8% -12%, rgba(109,141,255,0.14), transparent 62%), #05070d;
+        color: #e9eefa; font-family: Inter, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+      #boot .boot-inner { max-width: 34rem; text-align: center; }
+      #boot .boot-mark { display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: 14px;
+        border: 1px solid rgba(139,166,255,0.4); background: linear-gradient(160deg, #16203a, #0a1020);
+        color: #dfe8ff; font-size: 1.1rem; letter-spacing: 0.02em; margin-bottom: 18px; }
+      #boot h1 { margin: 0 0 10px; font-size: clamp(1.5rem, 1.2rem + 2vw, 2.2rem); font-weight: 600; letter-spacing: -0.025em; }
+      #boot p { margin: 0; color: #a6b4cb; font-size: 0.95rem; line-height: 1.6; }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot">
+        <div class="boot-inner">
+          <div class="boot-mark" aria-hidden="true">Pi</div>
+          <h1>ProdIntel Analyst</h1>
+          <p>Grounded product intelligence. Loading the workspace and its evidence…</p>
+        </div>
+      </div>
+    </div>
     <noscript>
       ProdIntel Analyst is an interactive dashboard and needs JavaScript. The API is documented at
       https://prodintel-analyst.onrender.com/docs.
