@@ -127,5 +127,6 @@ The frame never invents a value. That is deliberate and is the portfolio standar
   earlier deployed bundle and from a local build, both labelled as such.
 - No automated visual diff between the previous and current design; before/after screenshots exist but the
   comparison is manual.
-- Under a large background ingest the single free Render instance slows unrelated requests (measured: 60 s+
-  listing calls, two timeouts, during an 848 KB upload). No fix in scope.
+- Ingestion used to stall unrelated requests during a large upload (60 s+ listing calls, two timeouts).
+  Fixed in `1ed192e` and measured on the deployed instance: listing calls now answer in 0.69–1.21 s while a
+  848 KB or 2.5 MB file is indexing. Backend suite after the change: `48 passed, 6 skipped`.

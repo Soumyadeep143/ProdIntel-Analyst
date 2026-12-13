@@ -102,11 +102,44 @@ SQLite file.
 | `DELETE` of both probe documents | 200 each, corpus back to 21 |
 | `GET /api/index/consistency` after cleanup | `consistent: true`, 21 declared, 21 indexed, difference 0 |
 
-**Limitation found while measuring this.** The API runs as a single process on one free Render instance, so
-background ingestion competes with request serving. While the 848 KB file was being embedded, listing
-requests took 60 s or more and two timed out; once indexing finished, responses returned in under a second.
-The queue keeps the *upload* fast, but a large ingest still slows everything else until it completes. A
-separate worker process or a paid instance removes this, and neither is in scope here.
+### Ingestion no longer blocks request serving (fixed in `1ed192e`)
+
+The first measurement of the background ingest showed the problem: while an 848 KB file was being indexed,
+listing calls took 60 s or more and two timed out. The cause was in the store, not in the queue:
+
+- `PostgresStore.conn()` held a **process-wide `RLock`** for the whole transaction, so every request that
+  touched the store queued behind the ingestion. The connection pool's four connections could not help.
+- `upsert_document` computed the bag-of-words `embed()` for every chunk **inside** that transaction, so the
+  lock was held for pure CPU work, and each of the 1400 chunks was a separate round trip.
+
+The fix, on one free instance and with no new service:
+
+1. `app/ingest_queue.py` runs ingestion on one dedicated worker thread with a bounded pending queue
+   (`MAX_PENDING = 4`). One document indexes at a time, a full queue is refused with 503 and `Retry-After`
+   instead of growing in memory, and the upload still returns `queued` immediately.
+2. The global lock is gone from `conn()`; the pool hands each caller its own connection and Postgres
+   serialises real conflicts. The lock now only guards schema creation.
+3. Embeddings are computed before the transaction opens, and the chunk rows go in with `executemany`.
+
+Measured on the deployed instance, same file size, same endpoint, same instance type:
+
+| | Before (`592a680`) | After (`1ed192e`) |
+| --- | --- | --- |
+| 848 KB upload response | `queued` in 2.5 s | `queued` in 2.1 s |
+| `GET /api/documents?limit=50` during the ingest | six consecutive calls timed out at the 9 s client limit, zero bytes received | `200` in 0.72–1.21 s, seven of seven |
+| 2.5 MB upload, status `processing` | not measured (the earlier run was already saturated) | `200` in 0.69–1.10 s on all four rounds that landed while `status: processing` |
+| Time to index 848 KB | about 2 minutes | about 20–40 seconds |
+| Time to index 2.5 MB | not measured | about 15–20 seconds, `status: processing` then `indexed` |
+
+The 2.5 MB row is the one that matters: the listing calls there were issued while the document's own status
+was `processing`, so the requests genuinely overlapped the ingest. The six probe documents from these runs
+were deleted afterwards; the corpus is back to 21 documents and `/api/index/consistency` reports
+`consistent: true`, 21 declared, 21 indexed, difference 0.
+
+**What this does not fix.** The process still does the embedding work itself, so during a large ingest the
+CPU is busy and a *model* call in the same moment competes for the same single vCPU. Request serving is
+unblocked; heavy parallel load on one free instance is still one free instance. A separate worker process
+would remove that too, and it is out of scope because it needs a second service.
 
 ---
 
