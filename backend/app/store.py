@@ -603,6 +603,16 @@ class Store:
                 )
         return query_id
 
+    def get_query(self, query_id: int) -> Optional[dict]:
+        with self.conn() as c:
+            row = c.execute(
+                """SELECT id, ts, session_id, question, answer, model, latency_ms,
+                          citation_count, status, error
+                   FROM queries WHERE id = ?""",
+                (query_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
     def list_history(self, limit: int = 25, offset: int = 0, session_id: Optional[str] = None,
                      search: Optional[str] = None) -> dict:
         where = ["1=1"]

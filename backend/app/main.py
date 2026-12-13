@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 from contextlib import asynccontextmanager
 from typing import Any, Literal, Optional
 
+from app.sharing import Report, Requester, decide
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -589,6 +590,61 @@ def delete_saved_evidence(evidence_id: str):
     if not get_store().delete_saved_evidence(evidence_id):
         raise HTTPException(status_code=404, detail="No such saved evidence.")
     return {"deleted": evidence_id}
+
+
+# ------------------------------------------------------------------- reports
+# Sharing is not enabled yet: the policy is closed, so the only reader is the session that
+# asked the question. Both routes answer 403 for "no such report" and for "not yours" with
+# the same body on purpose: a caller cannot use the difference to learn that a report exists.
+REPORT_REFUSAL = {"detail": "This report is not available to this request."}
+
+
+def _requester(request: Request) -> Requester:
+    return Requester(
+        session_id=request.headers.get("X-Session-Id") or request.query_params.get("session_id"),
+        user_id=request.headers.get("X-User-Id"),
+        presented_token=request.headers.get("X-Share-Token"),
+    )
+
+
+@app.get("/api/reports/{query_id}", tags=["Reports"], summary="Read one answer as a report")
+def read_report(query_id: int, request: Request):
+    row = get_store().get_query(query_id)
+    if not row:
+        logger.info("Report %s refused: no such report", query_id)
+        raise HTTPException(status_code=403, detail=REPORT_REFUSAL["detail"])
+    report = Report(id=str(query_id), owner_session_id=row.get("session_id"))
+    readable, reason = decide(report, _requester(request))
+    if not readable:
+        logger.info("Report %s refused: %s", query_id, reason)
+        raise HTTPException(status_code=403, detail=REPORT_REFUSAL["detail"])
+    return {
+        "id": row["id"],
+        "question": row["question"],
+        "answer": row["answer"],
+        "model": row["model"],
+        "status": row["status"],
+        "created_at": row["ts"],
+        "citation_count": row["citation_count"],
+        "shared": False,
+    }
+
+
+@app.post("/api/reports/{query_id}/share", tags=["Reports"], summary="Share a report")
+def share_report(query_id: int, request: Request):
+    row = get_store().get_query(query_id)
+    if not row:
+        logger.info("Share of report %s refused: no such report", query_id)
+        raise HTTPException(status_code=403, detail=REPORT_REFUSAL["detail"])
+    report = Report(id=str(query_id), owner_session_id=row.get("session_id"))
+    readable, reason = decide(report, _requester(request))
+    if not readable:
+        logger.info("Share of report %s refused: %s", query_id, reason)
+        raise HTTPException(status_code=403, detail=REPORT_REFUSAL["detail"])
+    raise HTTPException(
+        status_code=403,
+        detail="Sharing is not enabled on this deployment yet, so no link was created.",
+    )
 
 
 @app.get("/api/collections", tags=["Collections"], summary="List document collections")

@@ -62,3 +62,30 @@ def test_an_unknown_policy_mode_falls_closed():
 
 def test_a_report_with_no_owner_and_no_grants_is_unreadable():
     assert can_read(Report(id="rep-1"), Requester(session_id="sess-1"), SharePolicy(mode="link"), NOW) is False
+
+
+def test_the_report_route_refuses_by_default_and_cannot_be_told_apart(client):
+    """Closed policy: the asking session can read its own report, nobody else can, and a
+    report that does not exist answers exactly like one that is not yours."""
+    asked = client.post("/api/query", json={"question": "Where do billing and usage numbers disagree?",
+                                            "session_id": "sess-owner"})
+    assert asked.status_code in (200, 502), asked.text
+    history = client.get("/api/history", params={"session_id": "sess-owner"}).json()
+    query_id = history["items"][0]["id"]
+
+    mine = client.get(f"/api/reports/{query_id}", headers={"X-Session-Id": "sess-owner"})
+    assert mine.status_code == 200, mine.text
+    assert mine.json()["question"].startswith("Where do billing")
+    assert mine.json()["shared"] is False
+
+    someone_else = client.get(f"/api/reports/{query_id}", headers={"X-Session-Id": "sess-other"})
+    missing = client.get("/api/reports/99999999", headers={"X-Session-Id": "sess-other"})
+    assert someone_else.status_code == 403
+    assert missing.status_code == 403
+    assert someone_else.json() == missing.json()
+
+    share = client.post(f"/api/reports/{query_id}/share", headers={"X-Session-Id": "sess-owner"})
+    assert share.status_code == 403
+    assert "not enabled" in share.json()["detail"]
+    still_private = client.get(f"/api/reports/{query_id}", headers={"X-Session-Id": "sess-other"})
+    assert still_private.status_code == 403

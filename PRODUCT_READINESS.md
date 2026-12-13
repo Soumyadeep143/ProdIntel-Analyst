@@ -98,6 +98,20 @@ Checked against the live deployment rather than assumed:
   `bottom: 0` never engaged and the composer sat in flow under the nav), and the composer's own bottom padding
   must include the nav height plus the safe-area inset.
 
+## Sharing: the refusal choice
+
+`GET /api/reports/{id}` and `POST /api/reports/{id}/share` exist and are wired to the seam in
+`app/sharing.py`. The policy is closed, so the only reader is the session that asked the question, and the share
+route answers that sharing is not enabled rather than creating a link.
+
+**Choice:** both routes answer **403** with one identical body, "This report is not available to this request.",
+for a report that does not exist and for a report the caller may not read. The alternative, 404 for missing and
+403 for forbidden, tells a caller which ids exist, and on a demo whose reports are real customer evidence that is
+a directory of what is in the corpus. The real reason (no such report, or no active grant) is logged, so an
+operator can tell the two apart and a caller cannot. Tested: the owner reads their own report, a different
+session gets 403, an unknown id gets the same 403 with the same body, and asking to share under the closed
+policy returns 403 and changes nothing.
+
 ## Blocked
 
 - Frontend deployment of `219120c`, `d78f602` and `5f1fa5a`. Cause verified, not inferred: the GitHub commit
