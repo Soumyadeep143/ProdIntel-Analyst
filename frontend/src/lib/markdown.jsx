@@ -89,9 +89,15 @@ export default function Markdown({ text }) {
 
     if (/^\s*[-*+]\s+/.test(line)) {
       const items = []
-      while (index < lines.length && /^\s*[-*+]\s+/.test(lines[index])) {
-        items.push(lines[index].replace(/^\s*[-*+]\s+/, ''))
-        index += 1
+      while (index < lines.length) {
+        if (/^\s*[-*+]\s+/.test(lines[index])) {
+          items.push(lines[index].replace(/^\s*[-*+]\s+/, ''))
+          index += 1
+        } else if (!lines[index].trim() && /^\s*[-*+]\s+/.test(lines[index + 1] || '')) {
+          index += 1  // models often put a blank line between list items
+        } else {
+          break
+        }
       }
       blocks.push(
         <ul className="md-list" key={`u-${key++}`}>
@@ -103,9 +109,15 @@ export default function Markdown({ text }) {
 
     if (/^\s*\d+[.)]\s+/.test(line)) {
       const items = []
-      while (index < lines.length && /^\s*\d+[.)]\s+/.test(lines[index])) {
-        items.push(lines[index].replace(/^\s*\d+[.)]\s+/, ''))
-        index += 1
+      while (index < lines.length) {
+        if (/^\s*\d+[.)]\s+/.test(lines[index])) {
+          items.push(lines[index].replace(/^\s*\d+[.)]\s+/, ''))
+          index += 1
+        } else if (!lines[index].trim() && /^\s*\d+[.)]\s+/.test(lines[index + 1] || '')) {
+          index += 1
+        } else {
+          break
+        }
       }
       blocks.push(
         <ol className="md-list" key={`o-${key++}`}>
