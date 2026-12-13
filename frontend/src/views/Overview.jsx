@@ -1,20 +1,27 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api.js'
 import Icon from '../components/icons.jsx'
-import { Badge, Banner, Card, CardHeader, EmptyState, ErrorState, Skeleton, Stat } from '../components/ui.jsx'
-import { BarList, Donut, PALETTE, QueryVolumeChart, Sparkline } from '../components/charts.jsx'
+import { Badge, Banner, Card, CardHeader, EmptyState, ErrorState, Kpi, Skeleton } from '../components/ui.jsx'
+import { BarList, Donut, Sparkline, VolumeChart } from '../components/charts.jsx'
+import { PALETTE } from '../lib/palette.js'
+import KnowledgeMap from '../components/KnowledgeMap.jsx'
 import { compactNumber, ms, relativeTime, sourceLabel, truncate } from '../lib/format.js'
+import { revealProps, useReveal } from '../lib/motion.js'
 
-export default function Overview({ health, onNavigate, onOpenDocument }) {
+export default function Overview({ health, onNavigate, onOpenDocument, refreshSignal }) {
   const [stats, setStats] = useState(null)
+  const [documents, setDocuments] = useState([])
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(true)
+  const mapRef = useReveal()
 
   const load = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      setStats(await api.stats(14))
+      const [statsData, docs] = await Promise.all([api.stats(14), api.documents({ limit: 200 })])
+      setStats(statsData)
+      setDocuments(docs.items || [])
     } catch (err) {
       setError(err)
     } finally {
@@ -22,24 +29,22 @@ export default function Overview({ health, onNavigate, onOpenDocument }) {
     }
   }, [])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => { load() }, [load, refreshSignal])
 
   if (loading && !stats) {
     return (
-      <div className="stack" style={{ gap: 16 }}>
-        <div className="grid grid-4">
+      <div className="stack" style={{ gap: 16 }} aria-busy="true">
+        <div className="card" style={{ height: 220 }}><div className="card-body"><Skeleton height={170} /></div></div>
+        <div className="kpi-grid">
           {[0, 1, 2, 3].map((key) => (
-            <div className="stat" key={key}>
-              <Skeleton width="52%" height={11} />
-              <Skeleton width="38%" height={26} />
-              <Skeleton width="70%" height={11} />
+            <div className="kpi" key={key}>
+              <Skeleton width="52%" height={10} />
+              <Skeleton width="38%" height={24} />
+              <Skeleton width="70%" height={10} />
             </div>
           ))}
         </div>
-        <div className="grid grid-2-1">
-          <Card><div className="card-body"><Skeleton height={190} /></div></Card>
-          <Card><div className="card-body"><Skeleton height={190} /></div></Card>
-        </div>
+        <div className="card"><div className="card-body"><Skeleton height={190} /></div></div>
       </div>
     )
   }
@@ -55,50 +60,92 @@ export default function Overview({ health, onNavigate, onOpenDocument }) {
     value: item.count,
     color: PALETTE[index % PALETTE.length],
   }))
-  const totalSourceCount = sources.reduce((sum, item) => sum + item.value, 0)
+  const totalSources = sources.reduce((sum, item) => sum + item.value, 0)
   const sampleCount = stats.sample_documents || 0
   const uploadCount = stats.uploads || 0
 
   return (
-    <div className="stack" style={{ gap: 16 }}>
+    <div className="page">
+      <section className="hero" aria-labelledby="hero-title">
+        <div className="hero-media" aria-hidden="true">
+          <img
+            src="/hero-mesh.webp"
+            srcSet="/hero-mesh-800.webp 800w, /hero-mesh.webp 1600w"
+            sizes="(max-width: 900px) 100vw, 760px"
+            alt=""
+            width="1600"
+            height="900"
+            decoding="async"
+            fetchPriority="high"
+          />
+        </div>
+        <div className="hero-inner">
+          <div className="hero-copy">
+            <span className="eyebrow">Grounded product intelligence</span>
+            <h1 className="display" id="hero-title">
+              Every answer, <em>traceable</em> to your own evidence.
+            </h1>
+            <p className="lede">
+              Ask across support tickets, issues, PRDs, release notes and customer research. Retrieval runs
+              first, the model only sees what was retrieved, and each claim carries the document it came from.
+            </p>
+            <div className="hero-actions">
+              <button type="button" className="btn btn-primary btn-lg" onClick={() => onNavigate('ask')}>
+                <Icon name="ask" size={15} /> Ask the knowledge base
+              </button>
+              <button type="button" className="btn btn-lg" onClick={() => onNavigate('knowledge')}>
+                <Icon name="upload" size={15} /> Ingest documents
+              </button>
+            </div>
+          </div>
+          <div className="hero-metrics">
+            <div className="hero-metric"><span>Documents</span><strong>{compactNumber(stats.documents)}</strong></div>
+            <div className="hero-metric"><span>Chunks</span><strong>{compactNumber(stats.chunks)}</strong></div>
+            <div className="hero-metric"><span>Questions</span><strong>{compactNumber(stats.queries)}</strong></div>
+            <div className="hero-metric"><span>Avg latency</span><strong>{ms(stats.average_latency_ms)}</strong></div>
+          </div>
+        </div>
+      </section>
+
       {sampleCount > 0 ? (
         <Banner tone="info" icon="info">
-          <strong>{sampleCount} sample documents</strong> are loaded from the bundled demo corpus so the
-          workspace is never empty. They are labelled <em>Sample data</em> everywhere. Upload your own
-          documents to analyse real material alongside them.
+          <strong>{sampleCount} sample documents</strong> are loaded from the bundled demo corpus so the workspace
+          is never empty, and they are labelled <em>Sample data</em> everywhere. Upload your own files to analyse
+          real material alongside them.
         </Banner>
       ) : null}
 
-      <div className="grid grid-4">
-        <Stat
+      <div className="kpi-grid" {...revealProps(0)}>
+        <Kpi
           label="Documents"
           icon="layers"
-          value={compactNumber(stats.documents)}
-          foot={<><Badge tone="accent">{uploadCount} uploaded</Badge><span>{sampleCount} sample</span></>}
+          value={stats.documents}
+          foot={<><Badge tone="mint">{uploadCount} uploaded</Badge><span>{sampleCount} sample</span></>}
         />
-        <Stat
+        <Kpi
           label="Indexed chunks"
           icon="database"
-          value={compactNumber(stats.chunks)}
+          value={stats.chunks}
           foot={<span>Last indexed {relativeTime(stats.last_indexed_at)}</span>}
         />
-        <Stat
+        <Kpi
           label="Questions answered"
           icon="ask"
-          value={compactNumber(stats.queries)}
+          value={stats.queries}
           spark={<Sparkline values={volumeValues} />}
           foot={<span>{volume.reduce((sum, item) => sum + item.count, 0)} in the last {stats.window_days} days</span>}
         />
-        <Stat
+        <Kpi
           label="Answer latency"
           icon="clock"
-          value={ms(stats.average_latency_ms)}
-          foot={<span>p95 {ms(stats.p95_latency_ms)} · {health?.llm?.resolved_model || 'model pending'}</span>}
+          value={stats.average_latency_ms}
+          format={(value) => ms(value)}
+          foot={<span>p95 {ms(stats.p95_latency_ms)} · {health?.llm?.resolved_model?.split('/').pop() || 'model pending'}</span>}
         />
       </div>
 
-      <div className="grid grid-2-1">
-        <Card>
+      <div className="grid split">
+        <Card as="section">
           <CardHeader
             title="Question volume"
             subtitle={`Questions per day, last ${stats.window_days} days`}
@@ -106,24 +153,24 @@ export default function Overview({ health, onNavigate, onOpenDocument }) {
             actions={<button type="button" className="btn btn-ghost btn-sm" onClick={load}><Icon name="refresh" size={13} /> Refresh</button>}
           />
           <div className="card-body">
-            <QueryVolumeChart data={volume} />
+            <VolumeChart data={volume} />
           </div>
         </Card>
 
-        <Card>
-          <CardHeader title="Knowledge base" subtitle="Documents by source" icon="layers" />
+        <Card as="section">
+          <CardHeader title="Knowledge base" subtitle="Documents by source type" icon="layers" />
           <div className="card-body">
             {sources.length ? (
               <div className="stack" style={{ gap: 16 }}>
                 <div style={{ display: 'grid', placeItems: 'center' }}>
                   <Donut slices={sources} />
                 </div>
-                <div className="legend" style={{ flexDirection: 'column', gap: 8 }}>
+                <div className="chart-legend" style={{ flexDirection: 'column', gap: 8 }}>
                   {sources.map((slice) => (
                     <div className="legend-item" key={slice.label} style={{ width: '100%' }}>
                       <span className="legend-swatch" style={{ background: slice.color }} />
                       <span>{slice.label}</span>
-                      <span className="legend-value">{Math.round((slice.value / totalSourceCount) * 100)}%</span>
+                      <span className="legend-value">{Math.round((slice.value / totalSources) * 100)}%</span>
                     </div>
                   ))}
                 </div>
@@ -137,22 +184,28 @@ export default function Overview({ health, onNavigate, onOpenDocument }) {
         </Card>
       </div>
 
-      <div className="grid grid-2">
-        <Card>
-          <CardHeader title="Most cited documents" subtitle="Where answers draw their evidence" icon="file" />
+      <Card as="section" ref={mapRef} data-reveal>
+        <CardHeader
+          title="Corpus map"
+          subtitle="Every indexed document, grouped by source type and sized by chunk count"
+          icon="grid"
+          actions={<button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('knowledge')}>Manage <Icon name="arrowRight" size={12} /></button>}
+        />
+        <div className="card-body">
+          <KnowledgeMap documents={documents} onSelect={onOpenDocument} />
+        </div>
+      </Card>
+
+      <div className="grid split-even">
+        <Card as="section">
+          <CardHeader title="Most cited documents" subtitle="Where answers draw their evidence" icon="quote" />
           <div className="card-body">
             {stats.top_cited_documents?.length ? (
               <div className="stack" style={{ gap: 2 }}>
                 {stats.top_cited_documents.map((doc) => (
-                  <button
-                    key={doc.id}
-                    type="button"
-                    className="health-row"
-                    style={{ background: 'none', border: 'none', width: '100%', textAlign: 'left', cursor: 'pointer', padding: '10px 0' }}
-                    onClick={() => onOpenDocument(doc.id)}
-                  >
+                  <button key={doc.id} type="button" className="health-row" onClick={() => onOpenDocument(doc.id)}>
                     <Badge mono tone="accent">{doc.id}</Badge>
-                    <span className="label" style={{ minWidth: 0, flex: 1, color: 'var(--text)' }}>{truncate(doc.title, 58)}</span>
+                    <span className="label truncate" style={{ flex: 1, color: 'var(--text)' }}>{truncate(doc.title, 58)}</span>
                     <span className="value"><Badge tone="info">{doc.citations} citations</Badge></span>
                   </button>
                 ))}
@@ -165,10 +218,10 @@ export default function Overview({ health, onNavigate, onOpenDocument }) {
           </div>
         </Card>
 
-        <Card>
+        <Card as="section">
           <CardHeader
             title="Recent questions"
-            subtitle="Latest activity in the workspace"
+            subtitle="Latest activity in this workspace"
             icon="ask"
             actions={<button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('analytics')}>View all</button>}
           />
@@ -177,9 +230,9 @@ export default function Overview({ health, onNavigate, onOpenDocument }) {
               <div className="stack" style={{ gap: 2 }}>
                 {stats.recent_queries.map((item) => (
                   <div className="health-row" key={item.id}>
-                    <span className="label" style={{ minWidth: 0, flex: 1, color: 'var(--text)' }}>{truncate(item.question, 64)}</span>
+                    <span className="label truncate" style={{ flex: 1, color: 'var(--text)' }}>{truncate(item.question, 64)}</span>
                     <span className="value stack" style={{ gap: 2, alignItems: 'flex-end' }}>
-                      <Badge tone={item.status === 'ok' ? 'accent' : item.status === 'no_evidence' ? 'warn' : 'danger'}>
+                      <Badge tone={item.status === 'ok' ? 'mint' : item.status === 'no_evidence' ? 'warn' : 'danger'}>
                         {item.status === 'ok' ? `${item.citation_count} sources` : item.status.replace('_', ' ')}
                       </Badge>
                       <span className="tiny faint">{relativeTime(item.ts)}</span>
@@ -200,20 +253,20 @@ export default function Overview({ health, onNavigate, onOpenDocument }) {
         </Card>
       </div>
 
-      <div className="grid grid-2">
-        <Card>
-          <CardHeader title="Ingestion activity" subtitle="Real runs recorded by the API" icon="upload" />
+      <div className="grid split-even">
+        <Card as="section">
+          <CardHeader title="Ingestion activity" subtitle="Runs recorded by the API" icon="upload" />
           <div className="card-body">
             {stats.ingest_jobs?.length ? (
-              <div className="stack" style={{ gap: 10 }}>
+              <div className="stack" style={{ gap: 12 }}>
                 {stats.ingest_jobs.map((job) => (
                   <div className="spread" key={job.id}>
-                    <div className="stack" style={{ gap: 2, minWidth: 0 }}>
-                      <span style={{ fontSize: 12.6 }}>{job.kind}</span>
+                    <div className="stack" style={{ gap: 2 }}>
+                      <span style={{ fontSize: 'var(--fs-sm)' }}>{job.kind}</span>
                       <span className="tiny faint">{job.detail || `${job.documents} documents · ${job.chunks} chunks`}</span>
                     </div>
                     <div className="row" style={{ gap: 8 }}>
-                      <Badge tone={job.status === 'completed' ? 'accent' : job.status === 'running' ? 'warn' : 'danger'}>{job.status}</Badge>
+                      <Badge tone={job.status === 'completed' ? 'mint' : job.status === 'running' ? 'warn' : 'danger'}>{job.status}</Badge>
                       <span className="tiny faint">{relativeTime(job.started_at)}</span>
                     </div>
                   </div>
@@ -225,7 +278,7 @@ export default function Overview({ health, onNavigate, onOpenDocument }) {
           </div>
         </Card>
 
-        <Card>
+        <Card as="section">
           <CardHeader title="Source mix" subtitle="Where your evidence comes from" icon="database" />
           <div className="card-body">
             <BarList

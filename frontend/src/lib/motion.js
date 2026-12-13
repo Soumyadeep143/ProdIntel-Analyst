@@ -1,0 +1,103 @@
+import { useEffect, useRef, useState } from 'react'
+
+// Motion helpers. Everything here degrades to "no animation" when the user asks
+// for reduced motion, and every observer cleans up after itself.
+
+export function prefersReducedMotion() {
+  if (typeof window === 'undefined' || !window.matchMedia) return false
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+export function useReducedMotion() {
+  const [reduced, setReduced] = useState(prefersReducedMotion)
+  useEffect(() => {
+    if (!window.matchMedia) return undefined
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const onChange = (event) => setReduced(event.matches)
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [])
+  return reduced
+}
+
+// Reveals an element once it scrolls into view by flipping data-revealed.
+export function useReveal({ threshold = 0.15, once = true } = {}) {
+  const ref = useRef(null)
+  useEffect(() => {
+    const node = ref.current
+    if (!node) return undefined
+    if (prefersReducedMotion() || typeof IntersectionObserver === 'undefined') {
+      node.dataset.revealed = 'true'
+      return undefined
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.dataset.revealed = 'true'
+            if (once) observer.unobserve(entry.target)
+          } else if (!once) {
+            entry.target.dataset.revealed = 'false'
+          }
+        })
+      },
+      { threshold, rootMargin: '0px 0px -40px 0px' },
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [threshold, once])
+  return ref
+}
+
+// Counts a number up to its value once, for real metrics only.
+export function useCountUp(value, { duration = 900, decimals = 0 } = {}) {
+  const [display, setDisplay] = useState(() => (prefersReducedMotion() ? value : 0))
+  const from = useRef(0)
+
+  useEffect(() => {
+    const target = Number(value)
+    if (!Number.isFinite(target)) {
+      setDisplay(value)
+      return undefined
+    }
+    if (prefersReducedMotion()) {
+      setDisplay(target)
+      return undefined
+    }
+    const start = performance.now()
+    const origin = from.current
+    let frame = 0
+    const tick = (now) => {
+      const progress = Math.min(1, (now - start) / duration)
+      const eased = 1 - Math.pow(1 - progress, 3)
+      const next = origin + (target - origin) * eased
+      setDisplay(decimals ? Number(next.toFixed(decimals)) : Math.round(next))
+      if (progress < 1) frame = requestAnimationFrame(tick)
+      else from.current = target
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [value, duration, decimals])
+
+  return display
+}
+
+// Locks background scroll while a sheet or dialog is open.
+export function useScrollLock(active) {
+  useEffect(() => {
+    if (!active) return undefined
+    const { overflow, paddingRight } = document.body.style
+    const gap = window.innerWidth - document.documentElement.clientWidth
+    document.body.style.overflow = 'hidden'
+    if (gap > 0) document.body.style.paddingRight = `${gap}px`
+    return () => {
+      document.body.style.overflow = overflow
+      document.body.style.paddingRight = paddingRight
+    }
+  }, [active])
+}
+
+export const revealProps = (index = 0) => ({
+  'data-reveal': '',
+  style: { '--reveal-delay': `${Math.min(index * 55, 320)}ms` },
+})

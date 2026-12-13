@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api.js'
 import Icon from '../components/icons.jsx'
 import Markdown from '../lib/markdown.jsx'
-import { Badge, Banner, Card, CardHeader, EmptyState, ErrorState, Skeleton, Spinner } from '../components/ui.jsx'
+import { Badge, Banner, Card, CardHeader, EmptyState, ErrorState, Sheet, Skeleton, Spinner } from '../components/ui.jsx'
 import { ms, relativeTime, sourceLabel, truncate } from '../lib/format.js'
 
 const SUGGESTIONS = [
@@ -17,12 +17,22 @@ function highlight(text, terms) {
   const unique = [...new Set((terms || []).filter((term) => term && term.length > 3))]
   if (!unique.length) return text
   const pattern = new RegExp(`(${unique.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi')
-  const parts = text.split(pattern)
-  return parts.map((part, index) =>
+  return text.split(pattern).map((part, index) =>
     unique.some((term) => term.toLowerCase() === part.toLowerCase())
       ? <mark className="hit" key={index}>{part}</mark>
       : <React.Fragment key={index}>{part}</React.Fragment>,
   )
+}
+
+function useIsDesktop() {
+  const [desktop, setDesktop] = useState(() => (typeof window === 'undefined' ? true : window.matchMedia('(min-width: 1024px)').matches))
+  useEffect(() => {
+    const query = window.matchMedia('(min-width: 1024px)')
+    const onChange = (event) => setDesktop(event.matches)
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [])
+  return desktop
 }
 
 export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOpenDocument }) {
@@ -37,8 +47,10 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
   const [sourceError, setSourceError] = useState(null)
   const [history, setHistory] = useState([])
   const [historyError, setHistoryError] = useState(null)
+  const [evidenceOpen, setEvidenceOpen] = useState(false)
   const endRef = useRef(null)
   const textareaRef = useRef(null)
+  const isDesktop = useIsDesktop()
 
   const loadHistory = useCallback(async () => {
     try {
@@ -53,7 +65,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
   useEffect(() => { loadHistory() }, [loadHistory])
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    endRef.current?.scrollIntoView({ block: 'end', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
   }, [messages, pending])
 
   const openCitation = useCallback(async (citation) => {
@@ -124,7 +136,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
   const copyAnswer = async (text) => {
     try {
       await navigator.clipboard.writeText(text)
-      notify('Answer copied to the clipboard.', 'success')
+      notify('Answer copied to the clipboard.')
     } catch {
       notify('The browser blocked clipboard access.', 'error')
     }
@@ -135,9 +147,86 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
     return last?.citations || []
   }, [messages])
 
+  const selectCitation = (citation) => {
+    openCitation(citation)
+    if (!isDesktop) setEvidenceOpen(true)
+  }
+
+  const evidence = (
+    <div className="stack" style={{ gap: 14 }}>
+      {activeCitations.length ? (
+        <div className="stack" style={{ gap: 8 }}>
+          <span className="micro">Retrieved for the last answer</span>
+          {activeCitations.map((citation) => (
+            <button
+              type="button"
+              key={citation.id}
+              className="citation-card"
+              onClick={() => openCitation(citation)}
+              aria-pressed={selectedCitation?.id === citation.id}
+              style={selectedCitation?.id === citation.id ? { borderColor: 'rgba(109,141,255,0.6)', background: 'rgba(109,141,255,0.09)' } : undefined}
+            >
+              <span className="citation-card-head">
+                <Badge mono tone="accent">{citation.id}</Badge>
+                <Badge tone="info">{sourceLabel(citation.source_type)}</Badge>
+                {citation.chunk_index !== undefined ? <span className="tiny faint">passage {citation.chunk_index + 1}</span> : null}
+              </span>
+              <span className="tiny" style={{ color: 'var(--text)', fontWeight: 550 }}>{truncate(citation.title, 80)}</span>
+              {citation.matched_terms?.length ? (
+                <span className="tiny faint">matched: {citation.matched_terms.slice(0, 6).join(', ')}</span>
+              ) : <span className="tiny faint">semantic match</span>}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="tiny faint">
+          Citations appear here once an answer comes back. Every claim in an answer points at one of them.
+        </p>
+      )}
+
+      {selectedCitation ? (
+        <div className="stack" style={{ gap: 10 }}>
+          <div className="spread">
+            <span className="micro">Source preview</span>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onOpenDocument(selectedCitation.id)}>
+              <Icon name="external" size={12} /> Open
+            </button>
+          </div>
+          {sourceLoading ? (
+            <div className="stack" style={{ gap: 8 }} aria-busy="true">
+              <Skeleton width="70%" height={13} />
+              <Skeleton height={120} />
+            </div>
+          ) : sourceError ? (
+            <ErrorState title="Could not load the document" message={sourceError.message} code={sourceError.code} />
+          ) : sourceDetail ? (
+            <div className="stack" style={{ gap: 10 }}>
+              <span style={{ fontSize: 'var(--fs-sm)', fontWeight: 600, lineHeight: 1.4 }}>{sourceDetail.title}</span>
+              <div className="row-wrap">
+                <Badge mono tone="accent">{sourceDetail.id}</Badge>
+                <Badge tone={sourceDetail.dataset === 'sample' ? 'warn' : 'mint'}>
+                  {sourceDetail.dataset === 'sample' ? 'Sample data' : 'Uploaded'}
+                </Badge>
+                <Badge>{sourceDetail.chunk_count} chunks</Badge>
+              </div>
+              <div className="doc-body" style={{ maxHeight: 300 }}>
+                {highlight(sourceDetail.body, selectedCitation.matched_terms)}
+              </div>
+              <dl className="doc-meta">
+                <dt>Passage</dt><dd>{(selectedCitation.chunk_index ?? 0) + 1} of {sourceDetail.chunk_count}</dd>
+                <dt>Author</dt><dd>{sourceDetail.author || '—'}</dd>
+                <dt>Created</dt><dd>{relativeTime(sourceDetail.created_at)}</dd>
+              </dl>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+
   return (
-    <div className="ask-layout">
-      <Card style={{ overflow: 'hidden' }}>
+    <div className="ask">
+      <Card as="section">
         <CardHeader
           title="Ask the knowledge base"
           subtitle={`Session ${sessionId}`}
@@ -152,13 +241,14 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
           {messages.length === 0 ? (
             <div className="stack" style={{ gap: 14 }}>
               <EmptyState icon="search" title="Ask a question about your product evidence">
-                Answers come only from indexed documents, and every claim is cited. Nothing is generated
-                from outside the knowledge base.
+                Answers come only from indexed documents, and every claim is cited. Nothing is generated from
+                outside the knowledge base.
               </EmptyState>
               <div className="suggestions">
                 {SUGGESTIONS.map((suggestion) => (
                   <button type="button" className="suggestion" key={suggestion} onClick={() => ask(suggestion)}>
-                    {suggestion}
+                    <Icon name="sparkle" size={14} />
+                    <span>{suggestion}</span>
                   </button>
                 ))}
               </div>
@@ -169,15 +259,15 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
             if (message.role === 'user') {
               return (
                 <div className="msg msg-user" key={`u-${index}`}>
-                  <div className="msg-bubble-user">{message.text}</div>
+                  <div className="msg-bubble">{message.text}</div>
                 </div>
               )
             }
             return (
-              <div className="msg msg-assistant fade-up" key={`a-${index}`}>
+              <div className="msg fade-up" key={`a-${index}`}>
                 <div className="msg-head">
                   <Icon name="zap" size={12} />
-                  <span>Analyst</span>
+                  <span className="analyst">Analyst</span>
                   <span>·</span>
                   <span>{relativeTime(message.at)}</span>
                 </div>
@@ -190,7 +280,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
                         <span>·</span>
                         <span>{ms(message.latency)}</span>
                         {message.usage?.total_tokens ? (<><span>·</span><span>{message.usage.total_tokens} tokens</span></>) : null}
-                        <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => copyAnswer(message.text)}>
+                        <button type="button" className="btn btn-ghost btn-sm spacer" onClick={() => copyAnswer(message.text)}>
                           <Icon name="copy" size={12} /> Copy
                         </button>
                       </div>
@@ -200,13 +290,13 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
                             <button
                               type="button"
                               key={citation.id}
-                              className={`cite-chip ${selectedCitation?.id === citation.id ? 'active' : ''}`}
-                              onClick={() => openCitation(citation)}
+                              className="cite-chip"
+                              onClick={() => selectCitation(citation)}
+                              aria-pressed={selectedCitation?.id === citation.id}
                               title={citation.title}
                             >
                               <Icon name="file" size={11} />
                               <span>{citation.id}</span>
-                              <Badge>{sourceLabel(citation.source_type)}</Badge>
                             </button>
                           ))}
                         </div>
@@ -231,12 +321,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
                       {message.citations.length ? (
                         <div className="cite-chips">
                           {message.citations.map((citation) => (
-                            <button
-                              type="button"
-                              key={citation.id}
-                              className={`cite-chip ${selectedCitation?.id === citation.id ? 'active' : ''}`}
-                              onClick={() => openCitation(citation)}
-                            >
+                            <button type="button" key={citation.id} className="cite-chip" onClick={() => selectCitation(citation)}>
                               <Icon name="file" size={11} />
                               <span>{citation.id}</span>
                             </button>
@@ -251,8 +336,8 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
           })}
 
           {pending ? (
-            <div className="msg msg-assistant">
-              <div className="msg-head"><Spinner size={12} /><span>Retrieving evidence and writing the answer</span></div>
+            <div className="msg" aria-busy="true">
+              <div className="msg-head"><Spinner size={12} /><span>Retrieving evidence, then writing the answer</span></div>
               <div className="msg-body stack" style={{ gap: 8 }}>
                 <Skeleton width="92%" />
                 <Skeleton width="78%" />
@@ -268,7 +353,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
             <textarea
               ref={textareaRef}
               className="textarea"
-              placeholder="Ask about complaints, churn risk, releases, billing...  (Enter to send, Shift+Enter for a new line)"
+              placeholder="Ask about complaints, churn risk, releases, billing… (Enter to send, Shift+Enter for a new line)"
               value={input}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={onKeyDown}
@@ -277,22 +362,22 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
             />
             <button type="button" className="btn btn-primary" onClick={() => ask()} disabled={pending || !input.trim()}>
               {pending ? <Spinner /> : <Icon name="send" size={14} />}
-              Ask
+              <span>Ask</span>
             </button>
           </div>
           <div className="composer-controls">
             <button
               type="button"
-              className={`chip-toggle ${uploadedOnly ? 'on' : ''}`}
+              className="chip-toggle"
               onClick={() => setUploadedOnly((value) => !value)}
               aria-pressed={uploadedOnly}
             >
               <Icon name={uploadedOnly ? 'check' : 'layers'} size={12} />
-              Uploaded documents only
+              Uploaded only
             </button>
             <select
               className="select"
-              style={{ maxWidth: 190, height: 28, padding: '0 28px 0 10px', fontSize: 12 }}
+              style={{ width: 'auto', minHeight: 30, height: 30, padding: '0 30px 0 10px', fontSize: 'var(--fs-xs)' }}
               value={sourceType}
               onChange={(event) => setSourceType(event.target.value)}
               aria-label="Filter by source type"
@@ -304,104 +389,35 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
                 </option>
               ))}
             </select>
-            {activeCitations.length ? <span className="tiny faint">{activeCitations.length} sources in the last answer</span> : null}
+            {activeCitations.length ? (
+              <button type="button" className="chip-toggle" onClick={() => setEvidenceOpen(true)}>
+                <Icon name="quote" size={12} /> {activeCitations.length} sources
+              </button>
+            ) : null}
           </div>
         </div>
       </Card>
 
-      <div className="source-panel">
-        <Card>
-          <CardHeader
-            title="Source preview"
-            subtitle={selectedCitation ? sourceLabel(selectedCitation.source_type) : 'Pick a citation'}
-            icon="file"
-            actions={selectedCitation ? (
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => onOpenDocument(selectedCitation.id)}>
-                <Icon name="external" size={12} /> Open
-              </button>
-            ) : null}
-          />
-          <div className="card-body">
-            {!selectedCitation ? (
-              <EmptyState icon="file" title="No source selected">
-                Citations under an answer open here with the exact passage the answer used.
-              </EmptyState>
-            ) : sourceLoading ? (
-              <div className="stack" style={{ gap: 10 }}>
-                <Skeleton width="70%" height={14} />
-                <Skeleton height={120} />
-                <Skeleton width="50%" />
-              </div>
-            ) : sourceError ? (
-              <ErrorState title="Could not load the document" message={sourceError.message} code={sourceError.code} />
-            ) : sourceDetail ? (
-              <div className="stack" style={{ gap: 12 }}>
-                <div className="stack" style={{ gap: 6 }}>
-                  <span className="source-title">{sourceDetail.title}</span>
-                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                    <Badge mono tone="accent">{sourceDetail.id}</Badge>
-                    <Badge tone="info">{sourceLabel(sourceDetail.source_type)}</Badge>
-                    <Badge tone={sourceDetail.dataset === 'sample' ? 'warn' : 'default'}>
-                      {sourceDetail.dataset === 'sample' ? 'Sample data' : 'Uploaded'}
-                    </Badge>
-                  </div>
-                </div>
-                <div className="source-text">{highlight(sourceDetail.body, selectedCitation.matched_terms)}</div>
-                <dl className="source-meta">
-                  <dt>Matched</dt>
-                  <dd>{selectedCitation.matched_terms?.length ? selectedCitation.matched_terms.join(', ') : 'semantic match'}</dd>
-                  <dt>Chunks</dt>
-                  <dd>{sourceDetail.chunk_count} · passage {(selectedCitation.chunk_index ?? 0) + 1}</dd>
-                  <dt>Created</dt>
-                  <dd>{relativeTime(sourceDetail.created_at)}</dd>
-                  <dt>Author</dt>
-                  <dd>{sourceDetail.author || '—'}</dd>
-                </dl>
-                {sourceDetail.related?.length ? (
-                  <div className="stack" style={{ gap: 6 }}>
-                    <span className="tiny faint">Linked documents</span>
-                    <div className="cite-chips">
-                      {sourceDetail.related.map((related) => (
-                        <button
-                          type="button"
-                          key={related.id}
-                          className="cite-chip"
-                          onClick={() => openCitation({ id: related.id, source_type: related.source_type, title: related.title, matched_terms: [] })}
-                        >
-                          <Icon name="file" size={11} />
-                          <span>{related.id}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
+      <div className="evidence-rail">
+        <Card as="section">
+          <CardHeader title="Evidence" subtitle="The passages behind the answer" icon="quote" />
+          <div className="card-body">{evidence}</div>
         </Card>
-
-        <Card>
+        <Card as="section">
           <CardHeader
-            title="Search history"
-            subtitle="Questions from this session"
+            title="This session"
+            subtitle="Questions asked in this session"
             icon="clock"
-            actions={<button type="button" className="btn btn-ghost btn-sm" onClick={loadHistory} aria-label="Reload history"><Icon name="refresh" size={12} /></button>}
+            actions={<button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={loadHistory} aria-label="Reload history"><Icon name="refresh" size={12} /></button>}
           />
           <div className="card-body">
             {historyError ? (
               <ErrorState title="History unavailable" message={historyError.message} onRetry={loadHistory} />
             ) : history.length ? (
-              <div className="stack" style={{ gap: 4 }}>
+              <div className="stack" style={{ gap: 2 }}>
                 {history.map((item) => (
-                  <button
-                    type="button"
-                    key={item.id}
-                    className="health-row"
-                    style={{ background: 'none', border: 'none', textAlign: 'left', width: '100%', cursor: 'pointer', padding: '9px 0' }}
-                    onClick={() => ask(item.question)}
-                    title="Ask again"
-                  >
-                    <span className="label" style={{ minWidth: 0, flex: 1, color: 'var(--text)' }}>{truncate(item.question, 54)}</span>
+                  <button key={item.id} type="button" className="health-row" onClick={() => ask(item.question)} title="Ask again">
+                    <span className="label truncate" style={{ flex: 1, color: 'var(--text)' }}>{truncate(item.question, 52)}</span>
                     <span className="value tiny faint">{relativeTime(item.ts)}</span>
                   </button>
                 ))}
@@ -412,6 +428,15 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
           </div>
         </Card>
       </div>
+
+      <Sheet
+        open={evidenceOpen && !isDesktop}
+        title="Evidence"
+        subtitle={selectedCitation ? sourceLabel(selectedCitation.source_type) : 'Passages behind the answer'}
+        onClose={() => setEvidenceOpen(false)}
+      >
+        {evidence}
+      </Sheet>
     </div>
   )
 }

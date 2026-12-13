@@ -1,23 +1,29 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api } from './api.js'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { API_BASE, api } from './api.js'
 import Icon from './components/icons.jsx'
-import { Badge, Drawer, ErrorState, Skeleton, StatusPill, Toasts } from './components/ui.jsx'
-import { dateTime, relativeTime, sourceLabel } from './lib/format.js'
-import Overview from './views/Overview.jsx'
-import Ask from './views/Ask.jsx'
-import Knowledge from './views/Knowledge.jsx'
-import Research from './views/Research.jsx'
-import Analytics from './views/Analytics.jsx'
-import System from './views/System.jsx'
+import { Badge, Pill, Skeleton, Toasts } from './components/ui.jsx'
+import DocumentPanel from './components/DocumentPanel.jsx'
+import { useReducedMotion } from './lib/motion.js'
+import { relativeTime } from './lib/format.js'
+
+const Overview = lazy(() => import('./views/Overview.jsx'))
+const Ask = lazy(() => import('./views/Ask.jsx'))
+const Knowledge = lazy(() => import('./views/Knowledge.jsx'))
+const Research = lazy(() => import('./views/Research.jsx'))
+const Analytics = lazy(() => import('./views/Analytics.jsx'))
+const System = lazy(() => import('./views/System.jsx'))
 
 const NAV = [
-  { key: 'overview', label: 'Overview', icon: 'overview', title: 'Overview', subtitle: 'Knowledge base health and activity at a glance' },
-  { key: 'ask', label: 'Ask', icon: 'ask', title: 'Ask', subtitle: 'Grounded answers with citations from your documents' },
-  { key: 'knowledge', label: 'Knowledge base', icon: 'knowledge', title: 'Knowledge base', subtitle: 'Ingest, inspect and manage indexed documents' },
-  { key: 'research', label: 'Research', icon: 'research', title: 'Research', subtitle: 'Multi-stage briefs built from the same evidence' },
-  { key: 'analytics', label: 'Analytics', icon: 'analytics', title: 'Analytics', subtitle: 'Usage, history and retrieval quality' },
-  { key: 'system', label: 'System', icon: 'system', title: 'System', subtitle: 'Service health, storage and model access' },
+  { key: 'overview', label: 'Overview', icon: 'overview', title: 'Overview', subtitle: 'Knowledge base health and activity', primary: true },
+  { key: 'ask', label: 'Ask', icon: 'ask', title: 'Ask', subtitle: 'Grounded answers with citations', primary: true },
+  { key: 'knowledge', label: 'Knowledge', icon: 'knowledge', title: 'Knowledge base', subtitle: 'Ingest, inspect and manage documents', primary: true },
+  { key: 'research', label: 'Research', icon: 'research', title: 'Research', subtitle: 'Multi-stage briefs over the same evidence', primary: true },
+  { key: 'analytics', label: 'Analytics', icon: 'analytics', title: 'Analytics', subtitle: 'Usage, history and retrieval quality', primary: false },
+  { key: 'system', label: 'System', icon: 'system', title: 'System', subtitle: 'Service health, storage and model access', primary: false },
 ]
+
+const MOBILE_NAV = ['overview', 'ask', 'knowledge', 'research']
 
 function readRoute() {
   const hash = window.location.hash.replace(/^#\/?/, '')
@@ -26,6 +32,23 @@ function readRoute() {
 
 function newSessionId() {
   return `sess-${Math.random().toString(36).slice(2, 8)}${Date.now().toString(36).slice(-3)}`
+}
+
+function ViewFallback() {
+  return (
+    <div className="stack" style={{ gap: 14 }} aria-busy="true" aria-label="Loading view">
+      <div className="kpi-grid">
+        {[0, 1, 2, 3].map((key) => (
+          <div className="kpi" key={key}>
+            <Skeleton width="52%" height={10} />
+            <Skeleton width="38%" height={24} />
+            <Skeleton width="70%" height={10} />
+          </div>
+        ))}
+      </div>
+      <div className="card"><div className="card-body"><Skeleton height={190} /></div></div>
+    </div>
+  )
 }
 
 export default function App() {
@@ -37,7 +60,9 @@ export default function App() {
   const [sourceTypes, setSourceTypes] = useState([])
   const [drawerDocId, setDrawerDocId] = useState(null)
   const [refreshSignal, setRefreshSignal] = useState(0)
+  const [moreOpen, setMoreOpen] = useState(false)
   const toastTimers = useRef([])
+  const reduced = useReducedMotion()
 
   const notify = useCallback((message, tone = 'success') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -48,9 +73,7 @@ export default function App() {
 
   useEffect(() => () => { toastTimers.current.forEach(clearTimeout) }, [])
 
-  useEffect(() => {
-    window.localStorage.setItem('prodintel.session', sessionId)
-  }, [sessionId])
+  useEffect(() => { window.localStorage.setItem('prodintel.session', sessionId) }, [sessionId])
 
   useEffect(() => {
     const onHash = () => setView(readRoute())
@@ -61,15 +84,14 @@ export default function App() {
   const navigate = useCallback((key) => {
     window.location.hash = `#/${key}`
     setView(key)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-  }, [])
+    setMoreOpen(false)
+    window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' })
+  }, [reduced])
 
   const loadHealth = useCallback(async () => {
     try {
-      const data = await api.health(false)
-      setHealth(data)
+      setHealth(await api.health(false))
       setHealthError(null)
-      setSourceTypes(data?.counts ? [] : [])
     } catch (err) {
       setHealthError(err)
       setHealth(null)
@@ -81,7 +103,7 @@ export default function App() {
       const stats = await api.stats(1)
       setSourceTypes(stats.source_types || [])
     } catch {
-      /* the filters degrade to "any source type" if stats are unavailable */
+      /* filters fall back to "any source type" */
     }
   }, [])
 
@@ -92,12 +114,18 @@ export default function App() {
     return () => clearInterval(timer)
   }, [loadHealth, loadSourceTypes, refreshSignal])
 
-  const apiState = healthError ? 'error' : health?.status === 'ok' ? 'ok' : health ? 'warn' : 'warn'
-  const llmState = health?.llm?.status === 'ok' ? 'ok' : health?.llm?.status === 'not_configured' ? 'warn' : 'error'
   const active = useMemo(() => NAV.find((item) => item.key === view) || NAV[0], [view])
-
   const counts = health?.counts || {}
   const storageMode = health?.storage?.mode
+  const apiState = healthError ? 'error' : health?.status === 'ok' ? 'ok' : 'warn'
+  const llmState = health?.llm?.status === 'ok' ? 'ok' : health?.llm?.status === 'not_configured' ? 'warn' : 'error'
+  const modelName = health?.llm?.resolved_model ? health.llm.resolved_model.split('/').pop() : 'model'
+
+  const refreshAll = useCallback(() => {
+    loadHealth()
+    loadSourceTypes()
+    setRefreshSignal((value) => value + 1)
+  }, [loadHealth, loadSourceTypes])
 
   const renderView = () => {
     switch (view) {
@@ -125,102 +153,232 @@ export default function App() {
       case 'analytics':
         return <Analytics notify={notify} />
       case 'system':
-        return <System health={health} refreshHealth={loadHealth} />
+        return <System health={health} refreshHealth={loadHealth} notify={notify} />
       default:
-        return (
-          <Overview
-            health={health}
-            onNavigate={navigate}
-            onOpenDocument={setDrawerDocId}
-          />
-        )
+        return <Overview health={health} onNavigate={navigate} onOpenDocument={setDrawerDocId} refreshSignal={refreshSignal} />
     }
   }
 
+  const brand = (
+    <>
+      <span className="brand-mark" aria-hidden="true">Pi</span>
+      <span className="brand-text">
+        <span className="brand-name">ProdIntel</span>
+        <span className="brand-sub">Analyst</span>
+      </span>
+    </>
+  )
+
   return (
     <div className="shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark">PI</span>
-          <span className="brand-text">
-            <span className="brand-name">ProdIntel</span>
-            <span className="brand-sub">Analyst</span>
-          </span>
-        </div>
+      <a className="sr-only" href="#main-content">Skip to content</a>
 
-        <nav className="nav" aria-label="Main">
-          <span className="nav-label">Workspace</span>
+      <aside className="rail" aria-label="Workspace">
+        <a href="#/overview" className="rail-brand" style={{ textDecoration: 'none', color: 'inherit' }} aria-label="ProdIntel Analyst home">
+          {brand}
+        </a>
+
+        <nav className="rail-nav" aria-label="Main">
+          <span className="rail-label">Workspace</span>
           {NAV.map((item) => (
             <button
               key={item.key}
               type="button"
-              className={`nav-item ${view === item.key ? 'active' : ''}`}
+              className="rail-item"
               onClick={() => navigate(item.key)}
               aria-current={view === item.key ? 'page' : undefined}
             >
-              <span className="nav-icon"><Icon name={item.icon} size={16} /></span>
-              <span className="nav-text">{item.label}</span>
-              {item.key === 'knowledge' && counts.documents ? <span className="nav-count">{counts.documents}</span> : null}
+              <Icon name={item.icon} size={16} />
+              <span>{item.label}</span>
+              {item.key === 'knowledge' && counts.documents ? <span className="rail-count">{counts.documents}</span> : null}
             </button>
           ))}
         </nav>
 
-        <div className="sidebar-footer">
-          <div className="sidebar-card">
-            <span className="sidebar-card-title">Workspace</span>
-            <div className="sidebar-row"><span>Documents</span><strong>{counts.documents ?? '–'}</strong></div>
-            <div className="sidebar-row"><span>Chunks</span><strong>{counts.chunks ?? '–'}</strong></div>
-            <div className="sidebar-row"><span>Questions</span><strong>{counts.queries ?? '–'}</strong></div>
-            <div className="sidebar-row">
+        <div className="rail-footer">
+          <div className="rail-card">
+            <span className="rail-card-title">Knowledge base</span>
+            <div className="rail-row"><span>Documents</span><strong>{counts.documents ?? '–'}</strong></div>
+            <div className="rail-row"><span>Chunks</span><strong>{counts.chunks ?? '–'}</strong></div>
+            <div className="rail-row"><span>Questions</span><strong>{counts.queries ?? '–'}</strong></div>
+            <div className="rail-row">
               <span>Storage</span>
-              <Badge tone={storageMode === 'durable' ? 'accent' : 'warn'}>{storageMode || 'unknown'}</Badge>
+              <Badge tone={storageMode === 'durable' ? 'mint' : 'warn'}>{storageMode || 'unknown'}</Badge>
             </div>
           </div>
-          <div className="sidebar-card">
-            <span className="sidebar-card-title">Session</span>
-            <div className="sidebar-row"><span className="mono tiny">{sessionId}</span></div>
-            <button type="button" className="btn btn-sm" onClick={() => { setSessionId(newSessionId()); notify('Started a new session.', 'success') }}>
+          <div className="rail-card">
+            <span className="rail-card-title">Session</span>
+            <span className="mono faint truncate">{sessionId}</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-block"
+              onClick={() => { setSessionId(newSessionId()); notify('Started a new session.'); }}
+            >
               <Icon name="refresh" size={12} /> New session
             </button>
           </div>
         </div>
       </aside>
 
-      <main className="main">
+      <div className="main">
+        <header className="appbar">
+          <a href="#/overview" aria-label="ProdIntel Analyst home" style={{ color: 'inherit', textDecoration: 'none' }}>
+            <span className="brand-mark" aria-hidden="true">Pi</span>
+          </a>
+          <div className="appbar-titles">
+            <span className="appbar-title">{active.title}</span>
+            <span className="appbar-sub">{active.subtitle}</span>
+          </div>
+          <div className="appbar-actions">
+            <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={refreshAll} aria-label="Refresh data">
+              <Icon name="refresh" size={16} />
+            </button>
+            <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={() => setMoreOpen(true)} aria-label="More views and session">
+              <Icon name="more" size={18} />
+            </button>
+          </div>
+        </header>
+
         <header className="topbar">
           <div className="topbar-titles">
             <h1 className="topbar-title">{active.title}</h1>
             <span className="topbar-sub">{active.subtitle}</span>
           </div>
           <div className="topbar-actions">
-            <StatusPill state={apiState}>
-              <span className={`dot dot-${apiState === 'ok' ? 'ok' : apiState === 'error' ? 'error' : 'warn'}`} />
+            <Pill tone={apiState} live={apiState === 'ok'} title={`API ${API_BASE}`}>
               API {healthError ? 'unreachable' : health?.status || 'checking'}
-            </StatusPill>
-            <StatusPill state={llmState}>
-              <span className={`dot dot-${llmState === 'ok' ? 'ok' : llmState === 'warn' ? 'warn' : 'error'}`} />
-              {health?.llm?.resolved_model ? health.llm.resolved_model.split('/').pop() : 'model'}
-            </StatusPill>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => { loadHealth(); loadSourceTypes(); setRefreshSignal((value) => value + 1) }} aria-label="Refresh data">
-              <Icon name="refresh" size={14} />
+            </Pill>
+            <Pill tone={llmState} title={health?.llm?.resolved_model || 'Model not resolved yet'}>
+              <Icon name="zap" size={12} /> {modelName}
+            </Pill>
+            <button type="button" className="btn btn-ghost btn-icon" onClick={refreshAll} aria-label="Refresh data">
+              <Icon name="refresh" size={15} />
+            </button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => navigate('ask')}>
+              <Icon name="ask" size={13} /> Ask
             </button>
           </div>
         </header>
 
-        <div className="content">
+        <main className="content" id="main-content">
           {healthError && view !== 'system' ? (
-            <div className="banner banner-danger">
+            <div className="banner banner-danger" role="alert">
               <Icon name="alert" size={15} />
               <div>
-                <strong>The API is not responding.</strong> {healthError.message} Data below may be stale.
+                <strong>The API is not responding.</strong> {healthError.message} Anything shown below may be stale.
               </div>
             </div>
           ) : null}
-          {renderView()}
-        </div>
-      </main>
 
-      <DocumentDrawer
+          <Suspense fallback={<ViewFallback />}>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={view}
+                initial={reduced ? false : { opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={reduced ? { opacity: 1 } : { opacity: 0, y: -6 }}
+                transition={{ duration: reduced ? 0 : 0.22, ease: [0.16, 1, 0.3, 1] }}
+                className="page"
+              >
+                {renderView()}
+              </motion.div>
+            </AnimatePresence>
+          </Suspense>
+
+          <footer className="footnote">
+            <span>Grounded in {counts.documents ?? '–'} documents · {counts.chunks ?? '–'} indexed chunks</span>
+            <span>API {API_BASE.replace('https://', '')}</span>
+            <a href={`${API_BASE}/docs`} target="_blank" rel="noreferrer">OpenAPI docs <Icon name="external" size={11} style={{ display: 'inline' }} /></a>
+            <span>Model {modelName}</span>
+          </footer>
+        </main>
+
+        <nav className="bottomnav" aria-label="Main">
+          {MOBILE_NAV.map((key) => {
+            const item = NAV.find((entry) => entry.key === key)
+            return (
+              <button
+                key={key}
+                type="button"
+                className="bottomnav-item"
+                onClick={() => navigate(key)}
+                aria-current={view === key ? 'page' : undefined}
+              >
+                <Icon name={item.icon} size={19} />
+                <span>{item.label}</span>
+              </button>
+            )
+          })}
+          <button
+            type="button"
+            className="bottomnav-item"
+            onClick={() => setMoreOpen(true)}
+            aria-current={!NAV.slice(0, 4).some((item) => item.key === view) ? 'page' : undefined}
+          >
+            <Icon name="menu" size={19} />
+            <span>More</span>
+          </button>
+        </nav>
+      </div>
+
+      {moreOpen ? (
+        <>
+          <div className="backdrop" onClick={() => setMoreOpen(false)} aria-hidden="true" />
+          <div className="sheet" role="dialog" aria-modal="true" aria-label="More views" style={{ maxHeight: '70dvh' }}>
+            <div className="sheet-grab" aria-hidden="true" />
+            <header className="sheet-header">
+              <div className="stack" style={{ gap: 2 }}>
+                <h3 className="sheet-title">Workspace</h3>
+                <p className="sheet-sub">All views, session and service status</p>
+              </div>
+              <div className="card-actions">
+                <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={() => setMoreOpen(false)} aria-label="Close">
+                  <Icon name="x" size={16} />
+                </button>
+              </div>
+            </header>
+            <div className="sheet-body">
+              <div className="stack" style={{ gap: 4 }}>
+                {NAV.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className="rail-item"
+                    onClick={() => navigate(item.key)}
+                    aria-current={view === item.key ? 'page' : undefined}
+                    style={{ border: '1px solid var(--line)' }}
+                  >
+                    <Icon name={item.icon} size={16} />
+                    <span>{item.label}</span>
+                    {item.key === 'knowledge' && counts.documents ? <span className="rail-count">{counts.documents}</span> : null}
+                  </button>
+                ))}
+              </div>
+              <div className="row-wrap">
+                <Pill tone={apiState} live={apiState === 'ok'}>API {healthError ? 'unreachable' : health?.status || 'checking'}</Pill>
+                <Pill tone={llmState}>{modelName}</Pill>
+                <Badge tone={storageMode === 'durable' ? 'mint' : 'warn'}>{storageMode || 'storage unknown'}</Badge>
+              </div>
+              <div className="card-body card" style={{ padding: 14 }}>
+                <div className="stack" style={{ gap: 8 }}>
+                  <span className="micro">Session</span>
+                  <span className="mono faint truncate">{sessionId}</span>
+                  <span className="tiny faint">Last checked {relativeTime(new Date().toISOString())}</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => { setSessionId(newSessionId()); setMoreOpen(false); notify('Started a new session.') }}
+                  >
+                    <Icon name="refresh" size={12} /> New session
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </>
+      ) : null}
+
+      <DocumentPanel
         docId={drawerDocId}
         onClose={() => setDrawerDocId(null)}
         onOpenDocument={setDrawerDocId}
@@ -230,98 +388,5 @@ export default function App() {
 
       <Toasts items={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))} />
     </div>
-  )
-}
-
-function DocumentDrawer({ docId, onClose, onOpenDocument, notify, onDeleted }) {
-  const [document, setDocument] = useState(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(null)
-  const [deleting, setDeleting] = useState(false)
-
-  useEffect(() => {
-    if (!docId) {
-      setDocument(null)
-      setError(null)
-      return
-    }
-    let cancelled = false
-    setLoading(true)
-    setError(null)
-    api.document(docId)
-      .then((data) => { if (!cancelled) setDocument(data) })
-      .catch((err) => { if (!cancelled) setError(err) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
-  }, [docId])
-
-  const remove = async () => {
-    if (!document) return
-    setDeleting(true)
-    try {
-      await api.deleteDocument(document.id)
-      notify(`${document.id} deleted from the knowledge base.`, 'success')
-      onDeleted?.()
-      onClose()
-    } catch (err) {
-      notify(err.message, 'error')
-    } finally {
-      setDeleting(false)
-    }
-  }
-
-  return (
-    <Drawer
-      open={Boolean(docId)}
-      title={document?.title || docId || ''}
-      subtitle={document ? `${sourceLabel(document.source_type)} · ${document.chunk_count} chunks · indexed ${relativeTime(document.ingested_at)}` : 'Loading document'}
-      onClose={onClose}
-      actions={document ? (
-        <button type="button" className="btn btn-sm btn-danger" onClick={remove} disabled={deleting}>
-          <Icon name="trash" size={12} /> Delete
-        </button>
-      ) : null}
-    >
-      {loading && !document ? (
-        <div className="stack" style={{ gap: 10 }}>
-          <Skeleton width="70%" height={14} />
-          <Skeleton height={160} />
-        </div>
-      ) : error ? (
-        <ErrorState title="Could not load this document" message={error.message} code={error.code} />
-      ) : document ? (
-        <div className="stack" style={{ gap: 16 }}>
-          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            <Badge mono tone="accent">{document.id}</Badge>
-            <Badge tone="info">{sourceLabel(document.source_type)}</Badge>
-            <Badge tone={document.dataset === 'sample' ? 'warn' : 'default'}>
-              {document.dataset === 'sample' ? 'Sample data' : document.dataset}
-            </Badge>
-            {document.session_id ? <Badge>session {document.session_id}</Badge> : null}
-          </div>
-          <dl className="source-meta">
-            <dt>Author</dt><dd>{document.author || '—'}</dd>
-            <dt>Created</dt><dd>{dateTime(document.created_at)}</dd>
-            <dt>Indexed</dt><dd>{dateTime(document.ingested_at)}</dd>
-            <dt>Characters</dt><dd>{document.char_count}</dd>
-            <dt>Tags</dt><dd>{(document.tags || []).join(', ') || '—'}</dd>
-          </dl>
-          <div className="source-text" style={{ maxHeight: 'none' }}>{document.body}</div>
-          {document.related?.length ? (
-            <div className="stack" style={{ gap: 6 }}>
-              <span className="tiny faint">Linked documents</span>
-              <div className="cite-chips">
-                {document.related.map((related) => (
-                  <button type="button" key={related.id} className="cite-chip" onClick={() => onOpenDocument(related.id)}>
-                    <Icon name="file" size={11} />
-                    <span>{related.id}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-    </Drawer>
   )
 }

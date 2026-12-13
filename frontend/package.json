@@ -7,13 +7,18 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "qa": "node qa/viewport-audit.mjs",
+    "qa:build": "npm run build && npm run qa -- http://localhost:4173"
   },
   "dependencies": {
+    "@vitejs/plugin-react": "^6.0.3",
+    "motion": "^12.43.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "vite": "^8.1.1",
-    "@vitejs/plugin-react": "^6.0.3"
+    "vite": "^8.1.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -22,7 +27,8 @@
     "eslint": "^10.6.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.3",
-    "globals": "^17.7.0"
+    "globals": "^17.7.0",
+    "vitest": "^3.2.7"
   },
   "description": "ProdIntel Analyst dashboard"
 }

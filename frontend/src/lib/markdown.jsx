@@ -1,4 +1,3 @@
-import React from 'react'
 
 // Small markdown renderer: headings, bold, italics, inline code, lists, tables,
 // blockquotes, paragraphs and [DOC-ID] citation chips. It builds React elements

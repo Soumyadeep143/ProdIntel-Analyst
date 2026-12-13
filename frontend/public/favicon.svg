@@ -1,5 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="8" fill="#0F1720"/>
-  <path d="M9 22V10h6.2a4.2 4.2 0 0 1 0 8.4H12" stroke="#4FD1A5" stroke-width="2.4" fill="none" stroke-linecap="round"/>
-  <circle cx="22" cy="21" r="2.2" fill="#4FD1A5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="ProdIntel Analyst">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#16203A"/>
+      <stop offset="100%" stop-color="#070B14"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9FB4FF"/>
+      <stop offset="100%" stop-color="#5573EE"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="13.5" fill="none" stroke="#6D8DFF" stroke-opacity="0.45"/>
+  <g fill="url(#mark)">
+    <rect x="14" y="19" width="36" height="5" rx="2.5"/>
+    <rect x="19" y="24" width="6" height="21" rx="3"/>
+    <rect x="39" y="24" width="6" height="21" rx="3"/>
+  </g>
 </svg>

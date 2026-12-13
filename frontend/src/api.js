@@ -1,5 +1,16 @@
-const RAW_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
-export const API_BASE = RAW_BASE.replace(/\/$/, '')
+// API client. The base URL comes from VITE_API_BASE_URL at build time; when that
+// is absent the deployed dashboard still talks to the production API instead of
+// silently falling back to localhost.
+const RAW_BASE = (import.meta.env && import.meta.env.VITE_API_BASE_URL) || ''
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+function resolveBase() {
+  if (RAW_BASE) return String(RAW_BASE).replace(/\/$/, '')
+  if (typeof window !== 'undefined' && LOCAL_HOSTS.has(window.location.hostname)) return 'http://localhost:8000'
+  return 'https://prodintel-analyst.onrender.com'
+}
+
+export const API_BASE = resolveBase()
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = 'request_failed', payload = null } = {}) {
@@ -38,7 +49,7 @@ async function request(path, { method = 'GET', body, params, timeout = 60000 } =
   clearTimeout(timer)
 
   const text = await response.text()
-  let payload = null
+  let payload
   if (text) {
     try {
       payload = JSON.parse(text)
@@ -87,7 +98,7 @@ export const api = {
     onProgress?.({ phase: 'uploading', size: file.size })
     const response = await fetch(url, { method: 'POST', body: form })
     const text = await response.text()
-    let payload = null
+    let payload
     try {
       payload = text ? JSON.parse(text) : null
     } catch {

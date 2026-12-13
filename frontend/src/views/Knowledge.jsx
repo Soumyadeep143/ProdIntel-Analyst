@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
 import Icon from '../components/icons.jsx'
-import { Badge, Banner, Card, CardHeader, EmptyState, ErrorState, Skeleton, Spinner } from '../components/ui.jsx'
+import { Badge, Card, CardHeader, EmptyState, ErrorState, Skeleton, Spinner } from '../components/ui.jsx'
+import KnowledgeMap from '../components/KnowledgeMap.jsx'
 import { compactNumber, relativeTime, sourceLabel } from '../lib/format.js'
 
 const PAGE_SIZE = 12
@@ -9,6 +10,7 @@ const ACCEPT = '.txt,.md,.json,.csv,.docx,.pdf'
 
 export default function Knowledge({ sourceTypes, notify, onOpenDocument, refreshSignal }) {
   const [documents, setDocuments] = useState([])
+  const [allDocuments, setAllDocuments] = useState([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(0)
   const [query, setQuery] = useState('')
@@ -33,7 +35,7 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
     setLoading(true)
     setError(null)
     try {
-      const [listing, jobList] = await Promise.all([
+      const [listing, jobList, everything] = await Promise.all([
         api.documents({
           limit: PAGE_SIZE,
           offset: page * PAGE_SIZE,
@@ -42,10 +44,12 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
           dataset: dataset || undefined,
         }),
         api.ingestJobs(5),
+        api.documents({ limit: 200 }),
       ])
       setDocuments(listing.items || [])
       setTotal(listing.total || 0)
       setJobs(jobList.items || [])
+      setAllDocuments(everything.items || [])
     } catch (err) {
       setError(err)
     } finally {
@@ -68,7 +72,7 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
         setUploads((prev) => prev.map((item) => item.id === entry.id
           ? { ...item, state: 'ok', message: `${result.chunks} chunk${result.chunks === 1 ? '' : 's'} indexed` }
           : item))
-        notify(`${file.name} indexed (${result.chunks} chunks).`, 'success')
+        notify(`${file.name} indexed (${result.chunks} chunks).`)
       } catch (err) {
         setUploads((prev) => prev.map((item) => item.id === entry.id
           ? { ...item, state: 'error', message: err.message }
@@ -81,17 +85,11 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
     load()
   }, [notify, load])
 
-  const onDrop = (event) => {
-    event.preventDefault()
-    setDragging(false)
-    handleFiles(event.dataTransfer.files)
-  }
-
   const reseed = async () => {
     setReseeding(true)
     try {
       const result = await api.reseedSample()
-      notify(`Sample corpus re-seeded: ${result.documents} documents, ${result.chunks} chunks.`, 'success')
+      notify(`Sample corpus re-seeded: ${result.documents} documents, ${result.chunks} chunks.`)
       load()
     } catch (err) {
       notify(err.message, 'error')
@@ -101,10 +99,11 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
   }
 
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  const filtersActive = Boolean(debouncedQuery || sourceType || dataset)
 
   return (
-    <div className="stack" style={{ gap: 16 }}>
-      <Card>
+    <div className="page">
+      <Card as="section">
         <CardHeader
           title="Ingest documents"
           subtitle="TXT, Markdown, JSON, CSV, DOCX and text-based PDF up to 10 MB each"
@@ -118,10 +117,11 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
         />
         <div className="card-body">
           <label
-            className={`dropzone ${dragging ? 'dragging' : ''}`}
+            className="dropzone"
+            data-dragging={dragging ? 'true' : 'false'}
             onDragOver={(event) => { event.preventDefault(); setDragging(true) }}
             onDragLeave={() => setDragging(false)}
-            onDrop={onDrop}
+            onDrop={(event) => { event.preventDefault(); setDragging(false); handleFiles(event.dataTransfer.files) }}
           >
             <input
               ref={inputRef}
@@ -130,16 +130,17 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
               multiple
               onChange={(event) => { handleFiles(event.target.files); event.target.value = '' }}
               disabled={uploading}
+              aria-label="Choose files to ingest"
             />
-            <Icon name={uploading ? 'loader' : 'upload'} size={20} className={uploading ? 'spin' : ''} />
-            <strong>{uploading ? 'Indexing…' : 'Drop files here or click to choose'}</strong>
+            <Icon name={uploading ? 'loader' : 'upload'} size={22} className={uploading ? 'spin' : ''} />
+            <strong>{uploading ? 'Indexing…' : 'Drop files here, or tap to choose'}</strong>
             <span>Files are parsed, chunked and indexed immediately. Duplicates and unreadable files are rejected with a reason.</span>
           </label>
 
           {uploads.length ? (
-            <div className="upload-list">
+            <div className="upload-list" aria-live="polite">
               {uploads.slice(0, 6).map((item) => (
-                <div key={item.id} className={`upload-item ${item.state === 'error' ? 'error' : item.state === 'ok' ? 'ok' : ''}`}>
+                <div key={item.id} className="upload-item" data-state={item.state}>
                   <Icon name={item.state === 'error' ? 'alert' : item.state === 'ok' ? 'check' : 'loader'} size={13} className={item.state === 'uploading' ? 'spin' : ''} />
                   <span className="name">{item.name}</span>
                   <span className="reason">{item.message || 'uploading…'}</span>
@@ -150,9 +151,16 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
         </div>
       </Card>
 
-      <Card>
+      <Card as="section">
+        <CardHeader title="Corpus map" subtitle="What is actually indexed, by source type" icon="grid" />
+        <div className="card-body">
+          <KnowledgeMap documents={allDocuments} onSelect={onOpenDocument} />
+        </div>
+      </Card>
+
+      <Card as="section">
         <div className="toolbar">
-          <div className="search-wrap">
+          <div className="search-field">
             <Icon name="search" size={14} />
             <input
               className="input"
@@ -160,6 +168,7 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               aria-label="Search documents"
+              type="search"
             />
           </div>
           <select className="select" value={sourceType} onChange={(event) => setSourceType(event.target.value)} aria-label="Source type">
@@ -174,50 +183,49 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
             <option value="upload">Uploaded</option>
             <option value="api">API ingest</option>
           </select>
-          <span className="tiny faint" style={{ marginLeft: 'auto' }}>
-            {loading ? 'Loading…' : `${total} document${total === 1 ? '' : 's'}`}
-          </span>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={load} aria-label="Reload documents"><Icon name="refresh" size={13} /></button>
+          <span className="count">{loading ? 'Loading…' : `${total} document${total === 1 ? '' : 's'}`}</span>
+          <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={load} aria-label="Reload documents"><Icon name="refresh" size={14} /></button>
         </div>
 
         {error ? (
           <ErrorState title="Could not load documents" message={error.message} code={error.code} onRetry={load} />
         ) : loading && !documents.length ? (
-          <div className="card-body stack" style={{ gap: 12 }}>
+          <div className="card-body stack" style={{ gap: 12 }} aria-busy="true">
             {[0, 1, 2, 3, 4].map((key) => <Skeleton key={key} height={16} />)}
           </div>
         ) : documents.length ? (
           <>
             <div className="table-wrap">
               <table className="table">
+                <caption className="sr-only">Indexed documents</caption>
                 <thead>
                   <tr>
-                    <th>Document</th>
-                    <th>Source</th>
-                    <th>Dataset</th>
-                    <th className="num">Chunks</th>
-                    <th className="num">Size</th>
-                    <th>Indexed</th>
+                    <th scope="col">Document</th>
+                    <th scope="col">Source</th>
+                    <th scope="col">Dataset</th>
+                    <th scope="col" className="right">Chunks</th>
+                    <th scope="col" className="right">Size</th>
+                    <th scope="col">Indexed</th>
                   </tr>
                 </thead>
                 <tbody>
                   {documents.map((doc) => (
                     <tr key={doc.id} className="clickable" onClick={() => onOpenDocument(doc.id)}>
-                      <td>
-                        <div className="cell-title">
+                      <td className="cell-main">
+                        <div className="cell-stack">
                           <strong>{doc.title}</strong>
                           <span className="mono">{doc.id}</span>
                         </div>
                       </td>
-                      <td><Badge tone="info">{sourceLabel(doc.source_type)}</Badge></td>
-                      <td>
-                        <Badge tone={doc.dataset === 'sample' ? 'warn' : doc.dataset === 'upload' ? 'accent' : 'default'}>
+                      <td data-label="Source"><Badge tone="info">{sourceLabel(doc.source_type)}</Badge></td>
+                      <td data-label="Dataset">
+                        <Badge tone={doc.dataset === 'sample' ? 'warn' : doc.dataset === 'upload' ? 'mint' : 'default'}>
                           {doc.dataset === 'sample' ? 'Sample data' : doc.dataset}
                         </Badge>
                       </td>
-                      <td className="num">{doc.chunk_count}</td>
-                      <td className="num">{compactNumber(doc.char_count)}</td>
-                      <td className="faint tiny">{relativeTime(doc.ingested_at)}</td>
+                      <td data-label="Chunks" className="right num">{doc.chunk_count}</td>
+                      <td data-label="Size" className="right num">{compactNumber(doc.char_count)}</td>
+                      <td data-label="Indexed" className="faint tiny">{relativeTime(doc.ingested_at)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -225,43 +233,55 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
             </div>
             <div className="pager">
               <span>Page {page + 1} of {pages}</span>
-              <button type="button" className="btn btn-sm" disabled={page === 0} onClick={() => setPage((value) => Math.max(0, value - 1))}>
-                <Icon name="chevronLeft" size={13} /> Previous
-              </button>
-              <button type="button" className="btn btn-sm" disabled={page + 1 >= pages} onClick={() => setPage((value) => value + 1)}>
-                Next <Icon name="chevronRight" size={13} />
-              </button>
+              <div className="row" style={{ gap: 8 }}>
+                <button type="button" className="btn btn-sm" disabled={page === 0} onClick={() => setPage((value) => Math.max(0, value - 1))}>
+                  <Icon name="chevronLeft" size={13} /> Previous
+                </button>
+                <button type="button" className="btn btn-sm" disabled={page + 1 >= pages} onClick={() => setPage((value) => value + 1)}>
+                  Next <Icon name="chevronRight" size={13} />
+                </button>
+              </div>
             </div>
           </>
         ) : (
-          <EmptyState icon="layers" title="No documents match these filters" action={
-            <button type="button" className="btn btn-sm" onClick={() => { setQuery(''); setSourceType(''); setDataset('') }}>
-              Clear filters
-            </button>
+          <EmptyState icon="layers" title={filtersActive ? 'No documents match these filters' : 'No documents yet'} action={
+            filtersActive ? (
+              <button type="button" className="btn btn-sm" onClick={() => { setQuery(''); setSourceType(''); setDataset('') }}>
+                Clear filters
+              </button>
+            ) : null
           }>
             Upload a document above, or re-seed the bundled sample corpus to have something to query.
           </EmptyState>
         )}
       </Card>
 
-      <Card>
+      <Card as="section">
         <CardHeader title="Ingestion log" subtitle="Every run the API recorded" icon="clock" />
-        <div className="card-body">
+        <div className="card-body card-flush">
           {jobs.length ? (
             <div className="table-wrap">
               <table className="table">
+                <caption className="sr-only">Recent ingestion runs</caption>
                 <thead>
-                  <tr><th>Run</th><th>Kind</th><th>Status</th><th className="num">Documents</th><th className="num">Chunks</th><th>Started</th></tr>
+                  <tr>
+                    <th scope="col">Run</th>
+                    <th scope="col">Kind</th>
+                    <th scope="col">Status</th>
+                    <th scope="col" className="right">Documents</th>
+                    <th scope="col" className="right">Chunks</th>
+                    <th scope="col">Started</th>
+                  </tr>
                 </thead>
                 <tbody>
                   {jobs.map((job) => (
                     <tr key={job.id}>
-                      <td className="mono faint">{job.id}</td>
-                      <td>{job.kind}</td>
-                      <td><Badge tone={job.status === 'completed' ? 'accent' : job.status === 'running' ? 'warn' : 'danger'}>{job.status}</Badge></td>
-                      <td className="num">{job.documents}</td>
-                      <td className="num">{job.chunks}</td>
-                      <td className="faint tiny">{relativeTime(job.started_at)}</td>
+                      <td className="mono faint" data-label="Run">{job.id}</td>
+                      <td data-label="Kind">{job.kind}</td>
+                      <td data-label="Status"><Badge tone={job.status === 'completed' ? 'mint' : job.status === 'running' ? 'warn' : 'danger'}>{job.status}</Badge></td>
+                      <td data-label="Documents" className="right num">{job.documents}</td>
+                      <td data-label="Chunks" className="right num">{job.chunks}</td>
+                      <td data-label="Started" className="faint tiny">{relativeTime(job.started_at)}</td>
                     </tr>
                   ))}
                 </tbody>
