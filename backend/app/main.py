@@ -1,486 +1,684 @@
-from typing import Any
-from dotenv import load_dotenv
+"""ProdIntel Analyst API.
 
-# Load environment variables from .env file
-load_dotenv()
+A FastAPI service over a single SQLite knowledge base: ingest documents, ask
+grounded questions, run a multi-stage research pipeline, and read the activity
+and health of the system.
+"""
+from __future__ import annotations
 
-from fastapi import FastAPI, HTTPException, UploadFile, File
-from pydantic import BaseModel, Field
+import io
+import json
+import logging
+import os
+import platform
+import re
+import threading
+import time
+import uuid
+import zipfile
+import xml.etree.ElementTree as ET
+from contextlib import asynccontextmanager
+from typing import Any, Literal, Optional
 
-from app.synthetic_data import generate_synthetic_documents
-from app.database import init_db
-
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator
 
-app = FastAPI(
-    title="Product Intelligence Analyst",
-    description="Backend API for ingesting and retrieving product intelligence documents.",
-    version="0.1.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
-)
+from app import __version__
+from app.agents import run_research
+from app.config import settings
+from app.evals import run_evaluation
+from app.llm import LLMError, llm
+from app.retrieval import Retriever, context_block
+from app.sample_data import SAMPLE_VERSION, sample_documents
+from app.store import Store, content_sha, utc_now
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logger = logging.getLogger("prodintel")
 
+ALLOWED_EXTENSIONS = {"txt", "md", "json", "csv", "docx", "pdf"}
+STARTED_AT = time.time()
 
-@app.on_event("startup")
-def startup_event():
-    # Initialize the SQLite schema and Chroma Persistent client
-    init_db()
+# Models sometimes emit full-width brackets or non-breaking hyphens around
+# document ids, which would break the citation chips in the UI.
+_DASH_BETWEEN_WORDS = re.compile(r"(?<=[A-Za-z0-9])[\u2010\u2011\u2012\u2013](?=[A-Za-z0-9])")
 
 
+def normalize_citations(text: str) -> str:
+    if not text:
+        return text
+    text = re.sub(r"\u3010(.*?)\u3011", r"[\1]", text)
+    return _DASH_BETWEEN_WORDS.sub("-", text)
+
+
+# --------------------------------------------------------------------- models
 class DocumentIn(BaseModel):
-    id: str
-    source_type: str
-    title: str
-    body: str
-    author: str
-    created_at: str
+    id: Optional[str] = None
+    source_type: str = Field(default="document", max_length=64)
+    title: str = Field(min_length=1, max_length=300)
+    body: str = Field(min_length=1)
+    author: str = Field(default="", max_length=160)
+    created_at: Optional[str] = None
     tags: list[str] = Field(default_factory=list)
     related_ids: list[str] = Field(default_factory=list)
 
 
-class DocumentOut(DocumentIn):
-    pass
+class IngestRequest(BaseModel):
+    mode: Literal["documents", "sample"] = "documents"
+    documents: list[DocumentIn] = Field(default_factory=list)
+    replace_sample: bool = False
 
 
 class QueryRequest(BaseModel):
-    question: str
-    session_id: str | None = None
+    question: str = Field(min_length=3, max_length=1000)
+    session_id: Optional[str] = Field(default=None, max_length=120)
+    top_k: Optional[int] = Field(default=None, ge=1, le=12)
     uploaded_only: bool = False
+    source_type: Optional[str] = Field(default=None, max_length=64)
 
-
-class Citation(BaseModel):
-    id: str
-    source_type: str
-    title: str
-    text: str
-
-
-class QueryResponse(BaseModel):
-    answer: str
-    citations: list[Citation]
+    @field_validator("question")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise ValueError("Ask a question of at least 3 characters.")
+        return cleaned
 
 
 class ResearchRequest(BaseModel):
-    question: str
-    session_id: str | None = None
-
-
-class ResearchResponse(BaseModel):
-    report_id: str
-    summary: str
-    citations: list[Citation]
+    question: str = Field(min_length=3, max_length=1000)
+    session_id: Optional[str] = Field(default=None, max_length=120)
 
 
 class MemoryIn(BaseModel):
-    session_id: str
-    type: str = "insight"
+    session_id: str = Field(min_length=1, max_length=120)
+    type: str = Field(default="insight", max_length=40)
     content: Any
 
 
-# Store reports in-memory for now (memory persistence and dedicated endpoints implemented in Phase 3)
-app.state.reports: dict[str, ResearchResponse] = {}
+# ------------------------------------------------------------------ lifecycle
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    store = Store(settings.data_dir, settings.chunk_size, settings.chunk_overlap)
+    app.state.store = store
+    app.state.retriever = Retriever(store, settings.retrieval_top_k)
+
+    counts = store.counts()
+    if settings.seed_on_startup and counts["documents"] == 0:
+        started = time.perf_counter()
+        job_id = store.create_ingest_job("sample-startup")
+        seeded = 0
+        chunks = 0
+        errors: list[str] = []
+        for document in sample_documents():
+            try:
+                result = store.upsert_document(document, dataset="sample")
+                seeded += 1
+                chunks += result["chunks"]
+            except Exception as exc:  # pragma: no cover - defensive
+                errors.append(f"{document.get('id')}: {exc}")
+        store.finish_ingest_job(job_id, seeded, chunks, errors,
+                                detail=f"Auto-seeded sample corpus {SAMPLE_VERSION} on startup")
+        store.set_meta("sample_version", SAMPLE_VERSION)
+        logger.info("Seeded %s sample documents (%s chunks) in %.2fs",
+                    seeded, chunks, time.perf_counter() - started)
+    else:
+        logger.info("Knowledge base already holds %s documents; startup left it untouched",
+                    counts["documents"])
+
+    if llm.configured:
+        try:
+            model = llm.resolve_model()
+            logger.info("Groq model resolved: %s", model)
+        except LLMError as exc:
+            logger.warning("Groq model resolution failed at startup: %s (%s)", exc.message, exc.code)
+    else:
+        logger.warning("GROQ_API_KEY is not set; answers will be reported as unavailable")
+
+    yield
 
 
-@app.get(
-    "/health",
-    summary="Health check",
-    description="Returns the API health status and database connectivity.",
-    tags=["Health"],
+app = FastAPI(
+    title="ProdIntel Analyst API",
+    description=(
+        "Grounded product-intelligence search over support tickets, GitHub issues, PRDs, "
+        "release notes, meeting notes and customer research."
+    ),
+    version=__version__,
+    docs_url="/docs",
+    redoc_url="/redoc",
+    lifespan=lifespan,
 )
-def health() -> dict[str, str]:
-    from app.database import get_sqlite_conn, get_chroma_collection
-    sqlite_status = "ok"
-    chromadb_status = "ok"
-    
-    try:
-        conn = get_sqlite_conn()
-        conn.execute("SELECT 1")
-        conn.close()
-    except Exception:
-        sqlite_status = "error"
-        
-    try:
-        collection = get_chroma_collection()
-        collection.count()
-    except Exception:
-        chromadb_status = "error"
-        
-    return {
-        "status": "ok",
-        "sqlite": sqlite_status,
-        "chromadb": chromadb_status
-    }
 
-
-@app.post(
-    "/ingest",
-    summary="Ingest documents",
-    description="Store documents in SQLite and document chunks in ChromaDB. Accepts a batch of documents or generates synthetic sample data when no payload is supplied.",
-    tags=["Ingestion"],
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.allowed_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
 )
-def ingest(documents_payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    import os
-    payload = documents_payload or {}
-    documents_data = payload.get("documents")
-    if documents_data is None:
-        count = 100 if os.environ.get("RENDER") else 1000
-        documents_data = generate_synthetic_documents(count=count)
-
-    from app.database import save_documents_bulk, ingest_documents_chunks_bulk
-
-    save_documents_bulk(documents_data)
-    ingest_documents_chunks_bulk(documents_data)
-
-    return {
-        "ingested_count": len(documents_data),
-        "documents": documents_data,
-    }
 
 
-@app.get(
-    "/documents/uploaded",
-    summary="Get all uploaded documents",
-    description="Retrieve a list of metadata for all files uploaded by the user.",
-    tags=["Documents"],
-)
-def get_uploaded_documents(session_id: str | None = None):
-    from app.database import get_sqlite_conn
-    try:
-        conn = get_sqlite_conn()
-        cursor = conn.cursor()
-        if session_id:
-            cursor.execute(
-                "SELECT MIN(id) as id, title, source_type, MIN(created_at) as created_at FROM documents WHERE source_type LIKE 'upload_%' AND session_id = ? GROUP BY title ORDER BY created_at DESC",
-                (session_id,)
-            )
-        else:
-            cursor.execute(
-                "SELECT MIN(id) as id, title, source_type, MIN(created_at) as created_at FROM documents WHERE source_type LIKE 'upload_%' GROUP BY title ORDER BY created_at DESC"
-            )
-        rows = cursor.fetchall()
-        conn.close()
-        return [
-            {
-                "id": r["id"],
-                "title": r["title"],
-                "source_type": r["source_type"],
-                "created_at": r["created_at"]
-            }
-            for r in rows
-        ]
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to query uploaded documents: {e}")
+def get_store() -> Store:
+    return app.state.store
 
 
-@app.get(
-    "/documents/{document_id}",
-    response_model=DocumentOut,
-    summary="Get a document",
-    description="Retrieve a previously ingested document by ID.",
-    tags=["Documents"],
-)
-def get_document(document_id: str) -> DocumentOut:
-    from app.database import get_document as db_get_document
-    document = db_get_document(document_id)
-    if document is None:
-        raise HTTPException(status_code=404, detail="document not found")
-    return DocumentOut(**document)
+def get_retriever() -> Retriever:
+    return app.state.retriever
 
 
-@app.post(
-    "/memory",
-    summary="Save a session memory",
-    description="Save a key insight or discovery associated with a session ID.",
-    tags=["Memory"],
-)
-def save_memory_endpoint(payload: MemoryIn) -> dict[str, str]:
-    from app.database import save_memory
-    try:
-        save_memory(payload.session_id, payload.type, payload.content)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save memory: {e}")
-    return {"status": "ok"}
+# ------------------------------------------------------------- error handling
+@app.exception_handler(LLMError)
+async def llm_error_handler(request: Request, exc: LLMError):
+    return JSONResponse(status_code=exc.status_code, content={"error": exc.to_dict()})
 
 
-@app.get(
-    "/memory/{session_id}",
-    summary="Get session memory",
-    description="Retrieve all saved memories for a specific session ID.",
-    tags=["Memory"],
-)
-def get_memory_endpoint(session_id: str) -> list[dict[str, Any]]:
-    from app.database import get_memory
-    try:
-        return get_memory(session_id)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve memory: {e}")
-
-
-@app.post(
-    "/query",
-    response_model=QueryResponse,
-    summary="Query the knowledge store",
-    description="Return a simple answer plus citation-backed evidence from the ingested documents.",
-    tags=["Query"],
-)
-def query(request: QueryRequest) -> QueryResponse:
-    from app.database import hybrid_retrieve, get_memory
-    from app.agents import get_client
-    
-    try:
-        docs = hybrid_retrieve(request.question, limit=4, uploaded_only=request.uploaded_only, session_id=request.session_id)
-        if not docs:
-            return QueryResponse(
-                answer="No relevant documents or evidence were found in the knowledge base.",
-                citations=[]
-            )
-            
-        # Format context for Claude / Llama
-        evidence_str = ""
-        for i, doc in enumerate(docs):
-            evidence_str += f"\n--- Document {i+1} ---\n"
-            evidence_str += f"ID: {doc['doc_id']}\n"
-            evidence_str += f"Title: {doc['title']}\n"
-            evidence_str += f"Content: {doc['text']}\n"
-            
-        # Retrieve past memory findings for this session if available
-        memory_str = ""
-        if request.session_id:
-            memories = get_memory(request.session_id)
-            if memories:
-                memory_str = "\n--- Past Session Memory (Key findings & facts to keep in mind) ---\n"
-                for m in memories:
-                    memory_str += f"- [{m['type']}]: {m['content']}\n"
-            
-        prompt = f"""You are a helpful assistant answering a business query.
-Answer the user's question concisely using only the provided context. If the answer cannot be found in the context, say so.
-Always cite the source document IDs (e.g. [support_ticket-001]) for your claims.
-
-Question: {request.question}
-{memory_str}
-Context:
-{evidence_str}"""
-
-        client = get_client()
-        response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            max_tokens=1000,
-            temperature=0.0,
-            messages=[{"role": "user", "content": prompt}]
-        )
-        answer = response.choices[0].message.content
-    except Exception as e:
-        answer = f"Error generating answer: {e}. However, matching evidence documents were found."
-        
-    citations = [
-        Citation(
-            id=doc["doc_id"],
-            source_type=doc["source_type"],
-            title=doc["title"],
-            text=doc["text"]
-        )
-        for doc in docs
-    ]
-    return QueryResponse(answer=answer, citations=citations)
-
-
-@app.post(
-    "/research",
-    response_model=ResearchResponse,
-    summary="Create a research report",
-    description="Create a simple structured report from the retrieved evidence.",
-    tags=["Research"],
-)
-def research(request: ResearchRequest) -> ResearchResponse:
-    from app.agents import orchestrate_deep_research
-    
-    try:
-        report_text, evidence = orchestrate_deep_research(request.question, session_id=request.session_id)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Deep research orchestration failed: {e}")
-        
-    report_id = f"report-{len(app.state.reports) + 1}"
-    
-    citations = [
-        Citation(
-            id=doc["doc_id"],
-            source_type=doc["source_type"],
-            title=doc["title"],
-            text=doc["text"]
-        )
-        for doc in evidence
-    ]
-    
-    response = ResearchResponse(
-        report_id=report_id,
-        summary=report_text,
-        citations=citations
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    first = exc.errors()[0] if exc.errors() else {}
+    location = ".".join(str(part) for part in first.get("loc", [])[1:]) or "body"
+    return JSONResponse(
+        status_code=422,
+        content={"error": {
+            "code": "validation_error",
+            "message": f"{location}: {first.get('msg', 'invalid input')}",
+            "detail": exc.errors()[:5],
+        }},
     )
-    
-    app.state.reports[report_id] = response
-    return response
 
 
-@app.post(
-    "/evals/run",
-    summary="Run evaluation harness",
-    description="Run verification queries against the system, benchmarking retrieval and answer quality.",
-    tags=["Evaluation"],
-)
-def run_evals() -> dict[str, Any]:
-    from app.evals import run_evaluation
+@app.exception_handler(Exception)
+async def unhandled_error_handler(request: Request, exc: Exception):  # pragma: no cover
+    logger.exception("Unhandled error on %s", request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"error": {"code": "internal_error", "message": str(exc)}},
+    )
+
+
+# -------------------------------------------------------------------- health
+@app.get("/health", tags=["Health"], summary="Liveness and readiness")
+def health() -> dict:
+    store = get_store()
+    report = store.health()
+    return {
+        "status": "ok" if report.get("database") == "ok" else "degraded",
+        "database": report.get("database"),
+        "fts_index": report.get("fts_index"),
+        "documents": store.counts()["documents"],
+        "llm_configured": llm.configured,
+        "version": __version__,
+        "uptime_seconds": round(time.time() - STARTED_AT, 1),
+    }
+
+
+@app.get("/api/health", tags=["Health"], summary="Detailed system health")
+def health_detailed(probe: bool = Query(default=False, description="Force a live Groq check")):
+    store = get_store()
+    storage = settings.storage_report()
+    database = store.health()
+    llm_report = llm.health(probe=probe)
+    counts = store.counts()
+    status = "ok"
+    if database.get("database") != "ok" or llm_report.get("status") == "error":
+        status = "degraded"
+    if llm_report.get("status") == "not_configured":
+        status = "degraded" if status == "ok" else status
+    return {
+        "status": status,
+        "version": __version__,
+        "uptime_seconds": round(time.time() - STARTED_AT, 1),
+        "python": platform.python_version(),
+        "database": database,
+        "storage": storage,
+        "llm": llm_report,
+        "counts": counts,
+        "sample_version": store.get_meta("sample_version"),
+    }
+
+
+@app.get("/api/system/info", tags=["Health"], summary="Build and configuration facts")
+def system_info():
+    return {
+        "version": __version__,
+        "python": platform.python_version(),
+        "storage": settings.storage_report(),
+        "retrieval": {
+            "method": "BM25 (SQLite FTS5) fused with hashed term vectors via reciprocal rank fusion",
+            "top_k": settings.retrieval_top_k,
+            "chunk_size": settings.chunk_size,
+            "chunk_overlap": settings.chunk_overlap,
+        },
+        "llm": {
+            "provider": "Groq",
+            "configured": llm.configured,
+            "model_setting": settings.groq_model or None,
+            "model_preference": settings.model_preference,
+        },
+        "limits": {
+            "max_upload_mb": settings.max_upload_mb,
+            "max_batch_documents": settings.max_batch_documents,
+            "allowed_extensions": sorted(ALLOWED_EXTENSIONS),
+        },
+        "sample_version": SAMPLE_VERSION,
+    }
+
+
+@app.get("/api/models", tags=["Health"], summary="Models the Groq key can use")
+def models(refresh: bool = Query(default=False)):
     try:
-        return run_evaluation()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Evaluation execution failed: {e}")
+        available = llm.list_models(force=refresh)
+        resolved = llm.resolve_model(force=refresh)
+        return {
+            "resolved_model": resolved,
+            "configured_model": settings.groq_model or None,
+            "available": available,
+            "chat_capable": [m for m in available if llm._is_chat_model(m)],
+        }
+    except LLMError as exc:
+        raise exc
 
 
-@app.post(
-    "/upload",
-    summary="Upload document file",
-    description="Upload a TXT, JSON, DOCX, or PDF document to parse and ingest into the SQLite + ChromaDB knowledge store.",
-    tags=["Ingestion"],
-)
-async def upload_document(file: UploadFile = File(...), session_id: str | None = None):
-    import json
-    import uuid
-    import datetime
-    import io
-    
-    filename = file.filename
-    ext = filename.split(".")[-1].lower() if "." in filename else ""
-    content = await file.read()
-    text = ""
-    
-    if ext == "txt":
+# --------------------------------------------------------------------- stats
+@app.get("/api/stats", tags=["Analytics"], summary="Activity and knowledge-base analytics")
+def stats(days: int = Query(default=14, ge=1, le=90)):
+    return get_store().stats(days=days)
+
+
+# ----------------------------------------------------------------- documents
+@app.get("/api/documents", tags=["Documents"], summary="List documents")
+def list_documents(
+    limit: int = Query(default=25, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    q: Optional[str] = Query(default=None, max_length=200),
+    source_type: Optional[str] = Query(default=None, max_length=64),
+    dataset: Optional[str] = Query(default=None, max_length=32),
+    session_id: Optional[str] = Query(default=None, max_length=120),
+):
+    return get_store().list_documents(
+        limit=limit, offset=offset, search=q, source_type=source_type,
+        dataset=dataset, session_id=session_id,
+    )
+
+
+@app.get("/api/documents/{doc_id}", tags=["Documents"], summary="Read one document")
+def get_document(doc_id: str):
+    document = get_store().get_document(doc_id, include_chunks=True)
+    if not document:
+        raise HTTPException(status_code=404, detail=f"Document '{doc_id}' was not found.")
+    document["related"] = get_store().related_documents(doc_id, limit=4)
+    return document
+
+
+@app.delete("/api/documents/{doc_id}", tags=["Documents"], summary="Delete a document")
+def delete_document(doc_id: str):
+    if not get_store().delete_document(doc_id):
+        raise HTTPException(status_code=404, detail=f"Document '{doc_id}' was not found.")
+    return {"deleted": doc_id}
+
+
+def _extract_text(filename: str, content: bytes) -> tuple[str, str]:
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=415,
+            detail=f"Unsupported file type '.{ext or 'unknown'}'. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}.",
+        )
+    if ext in {"txt", "md"}:
+        return content.decode("utf-8", errors="replace"), ext
+    if ext == "csv":
+        return content.decode("utf-8", errors="replace"), ext
+    if ext == "json":
         try:
-            text = content.decode("utf-8", errors="ignore")
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Failed to read TXT file: {e}")
-            
-    elif ext == "json":
+            data = json.loads(content.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=422, detail=f"That file is not valid JSON: {exc.msg}.") from exc
+        if isinstance(data, list):
+            parts = [json.dumps(item, ensure_ascii=False) for item in data]
+            return "\n\n".join(parts), ext
+        if isinstance(data, dict):
+            for key in ("body", "text", "content", "description"):
+                if isinstance(data.get(key), str):
+                    return data[key], ext
+            return json.dumps(data, indent=2, ensure_ascii=False), ext
+        return str(data), ext
+    if ext == "docx":
         try:
-            data = json.loads(content.decode("utf-8", errors="ignore"))
-            if isinstance(data, dict):
-                text = data.get("body") or data.get("text") or json.dumps(data)
-            elif isinstance(data, list):
-                text = "\n".join([
-                    (d.get("body") or d.get("text") or json.dumps(d))
-                    for d in data if isinstance(d, dict)
-                ])
-            else:
-                text = str(data)
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Invalid JSON format: {e}")
-            
-    elif ext == "docx":
-        try:
-            import zipfile
-            import xml.etree.ElementTree as ET
-            
-            docx_file = io.BytesIO(content)
-            doc = zipfile.ZipFile(docx_file)
-            xml_content = doc.read('word/document.xml')
-            root = ET.fromstring(xml_content)
-            
+            with zipfile.ZipFile(io.BytesIO(content)) as archive:
+                xml = archive.read("word/document.xml")
+            root = ET.fromstring(xml)
+            namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
             paragraphs = []
-            for paragraph in root.iter('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p'):
-                texts = [node.text for node in paragraph.iter('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t') if node.text]
-                if texts:
-                    paragraphs.append(''.join(texts))
-            text = '\n'.join(paragraphs)
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Failed to parse DOCX file: {e}")
-            
-    elif ext == "pdf":
+            for paragraph in root.iter(f"{namespace}p"):
+                text = "".join(node.text or "" for node in paragraph.iter(f"{namespace}t"))
+                if text.strip():
+                    paragraphs.append(text)
+            return "\n".join(paragraphs), ext
+        except (KeyError, zipfile.BadZipFile, ET.ParseError) as exc:
+            raise HTTPException(status_code=422, detail=f"Could not read that .docx file: {exc}") from exc
+    if ext == "pdf":
         try:
             from pypdf import PdfReader
-            
-            pdf_file = io.BytesIO(content)
-            reader = PdfReader(pdf_file)
-            pages_text = []
-            for page in reader.pages:
-                t = page.extract_text()
-                if t:
-                    pages_text.append(t)
-            text = "\n".join(pages_text)
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Failed to parse PDF file (make sure pypdf is installed): {e}")
-            
-    else:
-        raise HTTPException(status_code=400, detail=f"Unsupported file format: {ext}")
-        
-    if not text.strip():
-        raise HTTPException(status_code=400, detail="Uploaded file contains no readable text content.")
-        
-    # Ingest document
-    doc_id = f"uploaded_{ext}_{str(uuid.uuid4())[:8]}"
-    doc_title = filename
-    created_at = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
-    
-    from app.database import get_sqlite_conn, get_chroma_collection
-    
-    # Split text into chunks of 1000 characters with 200 characters overlap
-    chunk_size = 1000
-    overlap = 200
-    chunks = []
-    start = 0
-    while start < len(text):
-        end = start + chunk_size
-        chunks.append(text[start:end])
-        if end >= len(text):
-            break
-        start += chunk_size - overlap
+        except ImportError as exc:  # pragma: no cover
+            raise HTTPException(status_code=503, detail="PDF support is not installed on the server.") from exc
+        try:
+            reader = PdfReader(io.BytesIO(content))
+            pages = [(page.extract_text() or "") for page in reader.pages]
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Could not read that PDF: {exc}") from exc
+        return "\n\n".join(page for page in pages if page.strip()), ext
+    raise HTTPException(status_code=415, detail=f"Unsupported file type '.{ext}'.")
 
-    chunk_ids = [f"{doc_id}_chunk_{i}" for i in range(len(chunks))]
-    chunk_metadatas = [
-        {
-            "doc_id": doc_id,
-            "title": doc_title,
-            "source_type": f"upload_{ext}",
-            "session_id": session_id or ""
-        }
-        for _ in range(len(chunks))
-    ]
 
-    from app.database import get_sqlite_conn, get_chroma_collection
-    
-    # 1. Write to SQLite in chunks
-    conn = get_sqlite_conn()
-    cursor = conn.cursor()
-    for i, chunk in enumerate(chunks):
-        cursor.execute(
-            "INSERT INTO documents (id, source_type, title, body, author, created_at, tags, related_ids, session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (chunk_ids[i], f"upload_{ext}", doc_title, chunk, "user_upload", created_at, json.dumps(["uploaded"]), json.dumps([]), session_id)
+@app.post("/api/documents/upload", tags=["Documents"], summary="Upload and ingest one file")
+async def upload_document(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    session_id: Optional[str] = Query(default=None, max_length=120),
+    title: Optional[str] = Query(default=None, max_length=300),
+):
+    if not file.filename:
+        raise HTTPException(status_code=422, detail="No file was sent.")
+    started = time.perf_counter()
+    limit = settings.max_upload_mb * 1024 * 1024
+    content = await file.read(limit + 1)
+    if len(content) > limit:
+        raise HTTPException(
+            status_code=413,
+            detail=f"'{file.filename}' is larger than the {settings.max_upload_mb} MB limit.",
         )
-    conn.commit()
-    conn.close()
-    
-    # 2. Write to ChromaDB in chunks (Chroma automatically computes embeddings using the configured model)
-    collection = get_chroma_collection()
-    collection.add(
-        ids=chunk_ids,
-        documents=chunks,
-        metadatas=chunk_metadatas
-    )
-    
+    if not content:
+        raise HTTPException(status_code=422, detail="That file is empty.")
+
+    text, ext = _extract_text(file.filename, content)
+    text = text.strip()
+    if len(text) < 20:
+        raise HTTPException(
+            status_code=422,
+            detail="No usable text was found in that file. Scanned PDFs and empty documents cannot be indexed.",
+        )
+
+    store = get_store()
+    sha = content_sha(text)
+    duplicate = store.find_by_content_sha(sha)
+    if duplicate:
+        raise HTTPException(
+            status_code=409,
+            detail=f"This document is already in the knowledge base as '{duplicate['title']}' ({duplicate['id']}).",
+        )
+
+    doc_id = f"upload-{ext}-{uuid.uuid4().hex[:8]}"
+    job_id = store.create_ingest_job(f"upload:{ext}")
+    document = {
+        "id": doc_id,
+        "source_type": f"upload_{ext}",
+        "title": (title or file.filename).strip(),
+        "body": text,
+        "author": "uploaded",
+        "created_at": utc_now(),
+        "tags": ["uploaded", ext],
+        "related_ids": [],
+    }
+    result = store.upsert_document(document, dataset="upload", session_id=session_id)
+    store.finish_ingest_job(job_id, 1, result["chunks"], [],
+                            detail=f"{file.filename} ({len(content)} bytes)")
     return {
-        "status": "ok",
-        "doc_id": doc_id,
-        "filename": filename,
-        "size_bytes": len(content),
-        "text_preview": text[:200]
+        "id": doc_id,
+        "title": document["title"],
+        "source_type": document["source_type"],
+        "characters": result["chars"],
+        "chunks": result["chunks"],
+        "bytes": len(content),
+        "duplicate_of": None,
+        "elapsed_ms": round((time.perf_counter() - started) * 1000),
+        "preview": text[:280],
     }
 
 
+# --------------------------------------------------------------------- ingest
+@app.post("/api/ingest", tags=["Ingestion"], summary="Ingest documents or the sample corpus")
+def ingest(payload: IngestRequest):
+    store = get_store()
+    if payload.mode == "sample":
+        job_id = store.create_ingest_job("sample")
+        documents = 0
+        chunks = 0
+        errors: list[str] = []
+        for document in sample_documents():
+            try:
+                result = store.upsert_document(document, dataset="sample")
+                documents += 1
+                chunks += result["chunks"]
+            except Exception as exc:  # pragma: no cover - defensive
+                errors.append(f"{document.get('id')}: {exc}")
+        store.set_meta("sample_version", SAMPLE_VERSION)
+        store.finish_ingest_job(job_id, documents, chunks, errors,
+                                detail=f"Sample corpus {SAMPLE_VERSION} re-seeded")
+        return {"job_id": job_id, "documents": documents, "chunks": chunks, "errors": errors,
+                "mode": "sample", "sample_version": SAMPLE_VERSION}
+
+    if not payload.documents:
+        raise HTTPException(status_code=422, detail="Send at least one document, or use mode='sample'.")
+    if len(payload.documents) > settings.max_batch_documents:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Batch too large: {len(payload.documents)} documents, limit {settings.max_batch_documents}.",
+        )
+    job_id = store.create_ingest_job("batch")
+    documents = 0
+    chunks = 0
+    errors: list[str] = []
+    for index, document in enumerate(payload.documents):
+        data = document.model_dump()
+        data["id"] = data.get("id") or f"doc-{uuid.uuid4().hex[:10]}"
+        if not data.get("created_at"):
+            data["created_at"] = utc_now()
+        try:
+            result = store.upsert_document(data, dataset="api")
+            documents += 1
+            chunks += result["chunks"]
+        except Exception as exc:
+            errors.append(f"document {index} ({data['id']}): {exc}")
+    store.finish_ingest_job(job_id, documents, chunks, errors)
+    return {"job_id": job_id, "documents": documents, "chunks": chunks, "errors": errors, "mode": "documents"}
 
 
+@app.get("/api/ingest/jobs", tags=["Ingestion"], summary="Recent ingestion runs")
+def ingest_jobs(limit: int = Query(default=10, ge=1, le=50)):
+    return {"items": get_store().list_ingest_jobs(limit=limit)}
 
+
+# ---------------------------------------------------------------------- query
+ANSWER_SYSTEM = (
+    "You are a product intelligence analyst. Answer only from the numbered evidence provided. "
+    "Cite the document id in plain ASCII square brackets after each claim, for example [SUP-1055]. "
+    "Use the numbers in the evidence when it gives them. If the evidence does not answer the "
+    "question, say what is missing instead of guessing."
+)
+
+
+@app.post("/api/query", tags=["Query"], summary="Ask a grounded question")
+def query(request: QueryRequest):
+    store = get_store()
+    retriever = get_retriever()
+    started = time.perf_counter()
+
+    citations = retriever.search(
+        request.question,
+        top_k=request.top_k or settings.retrieval_top_k,
+        uploaded_only=request.uploaded_only,
+        source_type=request.source_type,
+        session_id=request.session_id,
+    )
+
+    if not citations:
+        latency = round((time.perf_counter() - started) * 1000)
+        store.record_query(request.question, request.session_id, None, None, latency, [],
+                           status="no_evidence",
+                           error="No document matched this question.")
+        return {
+            "status": "no_evidence",
+            "answer": None,
+            "citations": [],
+            "model": None,
+            "latency_ms": latency,
+            "usage": None,
+            "message": (
+                "No documents in the knowledge base match this question. Upload a document or "
+                "re-seed the sample corpus, then try again."
+            ),
+        }
+
+    memory_block = ""
+    if request.session_id:
+        memories = store.get_memory(request.session_id)
+        if memories:
+            lines = [f"- ({item['type']}) {json.dumps(item['content'])[:200]}" for item in memories[-6:]]
+            memory_block = "\nSession notes to respect:\n" + "\n".join(lines)
+
+    prompt = (
+        f"Question: {request.question}\n{memory_block}\n\nEvidence:\n{context_block(citations)}"
+    )
+    try:
+        result = llm.complete(
+            [{"role": "system", "content": ANSWER_SYSTEM}, {"role": "user", "content": prompt}],
+            max_tokens=settings.answer_max_tokens,
+            temperature=0.0,
+        )
+    except LLMError as exc:
+        latency = round((time.perf_counter() - started) * 1000)
+        store.record_query(request.question, request.session_id, None, None, latency, citations,
+                           status="llm_error", error=f"{exc.code}: {exc.message}")
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": exc.to_dict(),
+                "status": "llm_error",
+                "citations": citations,
+                "message": "Evidence was found, but the language model could not produce an answer.",
+            },
+        )
+
+    latency = round((time.perf_counter() - started) * 1000)
+    usage = result.get("usage") or {}
+    store.record_query(
+        request.question, request.session_id, result["text"], result["model"], latency, citations,
+        tokens_in=usage.get("prompt_tokens"), tokens_out=usage.get("completion_tokens"),
+    )
+    return {
+        "status": "ok",
+        "answer": normalize_citations(result["text"]),
+        "citations": citations,
+        "model": result["model"],
+        "latency_ms": latency,
+        "usage": usage,
+        "message": None,
+    }
+
+
+# -------------------------------------------------------------------- history
+@app.get("/api/history", tags=["History"], summary="Search history")
+def history(
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    session_id: Optional[str] = Query(default=None, max_length=120),
+    q: Optional[str] = Query(default=None, max_length=200),
+):
+    return get_store().list_history(limit=limit, offset=offset, session_id=session_id, search=q)
+
+
+@app.delete("/api/history", tags=["History"], summary="Clear search history")
+def clear_history():
+    removed = get_store().delete_history()
+    return {"deleted": removed}
+
+
+@app.delete("/api/history/{query_id}", tags=["History"], summary="Delete one history entry")
+def delete_history_item(query_id: int):
+    removed = get_store().delete_history(query_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"History entry {query_id} was not found.")
+    return {"deleted": removed}
+
+
+# ------------------------------------------------------------------- research
+def _run_research_job(job_id: str, question: str, session_id: Optional[str]) -> None:
+    store = get_store()
+    retriever = get_retriever()
+    started = time.perf_counter()
+
+    def on_stage(stage: str, detail: str) -> None:
+        store.update_research_job(job_id, stage=stage, stage_detail=detail)
+
+    memory_block = ""
+    if session_id:
+        memories = store.get_memory(session_id)
+        if memories:
+            memory_block = "\n".join(f"- ({m['type']}) {json.dumps(m['content'])[:200]}" for m in memories[-6:])
+
+    try:
+        result = run_research(question, retriever, session_id, memory_block, on_stage)
+        elapsed = round((time.perf_counter() - started) * 1000)
+        if result["status"] == "no_evidence":
+            store.update_research_job(
+                job_id, status="no_evidence", stage="done", stage_detail=result["message"],
+                finished_at=utc_now(), error=result["message"],
+            )
+            return
+        store.update_research_job(
+            job_id, status="completed", stage="done",
+            stage_detail=f"Brief ready in {elapsed} ms",
+            result_md=normalize_citations(result["report"]), citations=result["evidence"],
+            model=llm._resolved, finished_at=utc_now(),
+        )
+    except LLMError as exc:
+        store.update_research_job(
+            job_id, status="failed", stage="error", stage_detail=exc.message,
+            error=f"{exc.code}: {exc.message}", finished_at=utc_now(),
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.exception("Research job %s failed", job_id)
+        store.update_research_job(
+            job_id, status="failed", stage="error", stage_detail="Unexpected error",
+            error=str(exc), finished_at=utc_now(),
+        )
+
+
+@app.post("/api/research", tags=["Research"], summary="Start a research brief")
+def research(request: ResearchRequest, background_tasks: BackgroundTasks):
+    store = get_store()
+    job_id = store.create_research_job(request.question, request.session_id)
+    background_tasks.add_task(_run_research_job, job_id, request.question, request.session_id)
+    return {"job_id": job_id, "status": "running", "stage": "planning"}
+
+
+@app.get("/api/research/{job_id}", tags=["Research"], summary="Poll a research brief")
+def research_status(job_id: str):
+    job = get_store().get_research_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Research job {job_id} was not found.")
+    return job
+
+
+@app.get("/api/research", tags=["Research"], summary="Recent research briefs")
+def research_list(limit: int = Query(default=10, ge=1, le=50)):
+    return {"items": get_store().list_research_jobs(limit=limit)}
+
+
+# --------------------------------------------------------------------- memory
+@app.post("/api/memory", tags=["Memory"], summary="Save a session note")
+def save_memory(payload: MemoryIn):
+    return get_store().save_memory(payload.session_id, payload.type, payload.content)
+
+
+@app.get("/api/memory/{session_id}", tags=["Memory"], summary="Read session notes")
+def read_memory(session_id: str):
+    return {"items": get_store().get_memory(session_id)}
+
+
+# ---------------------------------------------------------------------- evals
+@app.post("/api/evals/run", tags=["Evaluation"], summary="Run the retrieval evaluation")
+def evals_run(k: int = Query(default=4, ge=1, le=10)):
+    return run_evaluation(get_retriever(), k=k)

@@ -1,34 +1,70 @@
-from fastapi.testclient import TestClient
-
-from app.main import app
+import io
 
 
-client = TestClient(app)
+def test_upload_txt_and_query_roundtrip(client, fake_llm):
+    payload = b"Billing escalation notes. Customers report the invoice total differs from usage by 7 percent."
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("escalation.txt", io.BytesIO(payload), "text/plain")},
+        params={"session_id": "sess-upload"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["chunks"] >= 1
+    assert body["duplicate_of"] is None
+    doc_id = body["id"]
+
+    listing = client.get("/api/documents", params={"dataset": "upload"}).json()
+    assert any(item["id"] == doc_id for item in listing["items"])
+
+    answer = client.post("/api/query", json={"question": "invoice total differs from usage", "session_id": "sess-upload"})
+    assert answer.status_code == 200
+    assert answer.json()["citations"]
 
 
-def test_ingest_and_retrieve_document():
-    payload = {
-        "documents": [
-            {
-                "id": "ticket-001",
-                "source_type": "support_ticket",
-                "title": "Search returns empty results",
-                "body": "Users report that searching by product area returns no results.",
-                "author": "maya",
-                "created_at": "2026-05-12T10:00:00Z",
-                "tags": ["search", "bug"],
-                "related_ids": [],
-            }
-        ]
-    }
+def test_upload_rejects_unsupported_type(client):
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("malware.exe", io.BytesIO(b"MZ binary"), "application/octet-stream")},
+    )
+    assert response.status_code == 415
+    assert "Unsupported file type" in response.json()["detail"]
 
-    ingest_response = client.post("/ingest", json=payload)
-    assert ingest_response.status_code == 200
-    body = ingest_response.json()
-    assert body["ingested_count"] == 1
-    assert body["documents"][0]["id"] == "ticket-001"
 
-    retrieve_response = client.get("/documents/ticket-001")
-    assert retrieve_response.status_code == 200
-    assert retrieve_response.json()["id"] == "ticket-001"
-    assert retrieve_response.json()["source_type"] == "support_ticket"
+def test_upload_rejects_empty_and_short_text(client):
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("blank.txt", io.BytesIO(b"   \n  "), "text/plain")},
+    )
+    assert response.status_code == 422
+
+
+def test_upload_rejects_duplicate_content(client):
+    payload = b"Duplicate detection sample. The same export truncated twice at ten thousand rows."
+    first = client.post("/api/documents/upload", files={"file": ("dup.txt", io.BytesIO(payload), "text/plain")})
+    assert first.status_code == 200
+    second = client.post("/api/documents/upload", files={"file": ("dup2.txt", io.BytesIO(payload), "text/plain")})
+    assert second.status_code == 409
+    assert "already in the knowledge base" in second.json()["detail"]
+
+
+def test_batch_ingest_validates_and_reports(client):
+    response = client.post("/api/ingest", json={"mode": "documents", "documents": []})
+    assert response.status_code == 422
+
+    response = client.post("/api/ingest", json={
+        "mode": "documents",
+        "documents": [{"title": "Release note", "body": "Exports now warn before truncating.", "source_type": "release_note"}],
+    })
+    assert response.status_code == 200
+    body = response.json()
+    assert body["documents"] == 1
+    assert body["errors"] == []
+
+
+def test_sample_reseed_is_idempotent(client):
+    first = client.post("/api/ingest", json={"mode": "sample"}).json()
+    second = client.post("/api/ingest", json={"mode": "sample"}).json()
+    assert first["documents"] == second["documents"]
+    jobs = client.get("/api/ingest/jobs").json()["items"]
+    assert jobs and jobs[0]["status"] == "completed"

@@ -1,0 +1,167 @@
+"""Hybrid lexical retrieval.
+
+Two independent rankings over the same chunks are fused with reciprocal rank
+fusion:
+
+* BM25 from SQLite FTS5, which is what makes exact terms like "SUP-1042" or
+  "invoice" land.
+* A hashed bag-of-words vector, which catches paraphrases that share terms
+  without matching the same words in the same order.
+
+Results are aggregated to one best chunk per document so citations point at a
+document, with the matched passage attached for the source preview.
+"""
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from app.store import Store, tokenize
+
+# Fusion weights: lexical precision is the stronger signal for support and
+# engineering text, the term vector softens ranking when wording differs.
+BM25_WEIGHT = 0.65
+VECTOR_WEIGHT = 0.35
+# A vector-only match below this cosine is noise (unrelated documents score
+# around 0.10), so a question with no lexical hit at all returns no evidence.
+VECTOR_ONLY_FLOOR = 0.30
+
+
+def _snippet(text: str, terms: list[str], width: int = 520) -> str:
+    text = " ".join((text or "").split())
+    if len(text) <= width:
+        return text
+    lowered = text.lower()
+    position = -1
+    for term in terms:
+        position = lowered.find(term.lower())
+        if position >= 0:
+            break
+    if position < 0:
+        return text[:width].rstrip() + "..."
+    start = max(0, position - width // 3)
+    end = min(len(text), start + width)
+    prefix = "..." if start > 0 else ""
+    suffix = "..." if end < len(text) else ""
+    return f"{prefix}{text[start:end].strip()}{suffix}"
+
+
+class Retriever:
+    def __init__(self, store: Store, top_k: int = 6):
+        self.store = store
+        self.top_k = top_k
+
+    def search(
+        self,
+        question: str,
+        top_k: Optional[int] = None,
+        uploaded_only: bool = False,
+        source_type: Optional[str] = None,
+        session_id: Optional[str] = None,
+    ) -> list[dict]:
+        top_k = top_k or self.top_k
+        terms = tokenize(question)
+        if not terms and not question.strip():
+            return []
+
+        bm25 = self.store.bm25_search(terms, limit=max(40, top_k * 8))
+        vector = self.store.vector_search(question, limit=max(40, top_k * 8))
+
+        if not bm25 and (not vector or vector[0]["score"] < VECTOR_ONLY_FLOOR):
+            # Nothing in the corpus is lexically or semantically close enough.
+            return []
+
+        top_bm25 = max((hit["score"] for hit in bm25), default=0.0) or 1.0
+        scores: dict[str, float] = {}
+        payload: dict[str, dict] = {}
+        for hit in bm25:
+            scores[hit["chunk_id"]] = BM25_WEIGHT * (hit["score"] / top_bm25)
+            payload[hit["chunk_id"]] = hit
+        for hit in vector:
+            contribution = VECTOR_WEIGHT * max(hit["score"], 0.0)
+            scores[hit["chunk_id"]] = scores.get(hit["chunk_id"], 0.0) + contribution
+            payload.setdefault(hit["chunk_id"], hit)
+
+        # An explicit document id in the question should always surface that document.
+        mentioned = {token.upper() for token in terms if any(ch.isdigit() for ch in token)}
+        if mentioned:
+            for chunk_id, hit in payload.items():
+                if hit["doc_id"].upper() in mentioned:
+                    scores[chunk_id] = scores.get(chunk_id, 0.0) + 5.0
+
+        if not scores:
+            return []
+
+        ordered = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+        doc_ids = [payload[chunk_id]["doc_id"] for chunk_id, _ in ordered]
+        documents = self.store.documents_by_ids(doc_ids)
+
+        results: list[dict] = []
+        seen: set[str] = set()
+        for chunk_id, score in ordered:
+            hit = payload[chunk_id]
+            doc = documents.get(hit["doc_id"])
+            if not doc or doc["id"] in seen:
+                continue
+            if source_type and doc["source_type"] != source_type:
+                continue
+            if uploaded_only and doc["dataset"] != "upload":
+                continue
+            if uploaded_only and session_id and doc.get("session_id") not in (None, "", session_id):
+                continue
+            seen.add(doc["id"])
+            results.append({
+                "id": doc["id"],
+                "title": doc["title"],
+                "source_type": doc["source_type"],
+                "dataset": doc["dataset"],
+                "author": doc.get("author") or "",
+                "created_at": doc.get("created_at"),
+                "score": round(score, 6),
+                "snippet": _snippet(hit["text"], terms),
+                "chunk_index": hit["idx"],
+                "matched_terms": [term for term in terms if term in (hit["text"] or "").lower()][:8],
+            })
+            if len(results) >= top_k:
+                break
+        return results
+
+    def expand_with_links(self, citations: list[dict], limit: int = 2) -> list[dict]:
+        """Add a couple of explicitly related documents, marked as such."""
+        if not citations:
+            return citations
+        existing = {citation["id"] for citation in citations}
+        additions: list[dict] = []
+        for citation in citations:
+            for related in self.store.related_documents(citation["id"], limit=2):
+                if related["id"] in existing:
+                    continue
+                document = self.store.get_document(related["id"])
+                if not document:
+                    continue
+                existing.add(related["id"])
+                additions.append({
+                    "id": document["id"],
+                    "title": document["title"],
+                    "source_type": document["source_type"],
+                    "dataset": document["dataset"],
+                    "author": document.get("author") or "",
+                    "created_at": document.get("created_at"),
+                    "score": 0.0,
+                    "snippet": _snippet(document["body"], [], 420),
+                    "chunk_index": 0,
+                    "matched_terms": [],
+                    "linked_from": citation["id"],
+                })
+                if len(additions) >= limit:
+                    return citations + additions
+        return citations + additions
+
+
+def context_block(citations: list[dict]) -> str:
+    lines = []
+    for index, citation in enumerate(citations, start=1):
+        lines.append(
+            f"[{index}] id={citation['id']} | type={citation['source_type']} | "
+            f"title={citation['title']}\n{citation['snippet']}"
+        )
+    return "\n\n".join(lines)

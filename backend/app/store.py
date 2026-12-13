@@ -1,0 +1,730 @@
+"""Storage layer: one SQLite file holds documents, chunks, the full-text index,
+term vectors, query history, ingestion/research jobs and session memory.
+
+Design notes
+------------
+* Nothing is deleted at startup. Schema creation is additive and idempotent.
+* The whole layer is one class behind a small API so a different backend
+  (for example Postgres) can replace it without touching the routes.
+* Retrieval is lexical: SQLite FTS5 BM25 for ranking plus a hashed
+  bag-of-words vector for a second, independent ranking signal. No embedding
+  model has to be downloaded or held in memory, which is what keeps the app
+  inside a 512 MB instance.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import sqlite3
+import threading
+import uuid
+from array import array
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterable, Iterator, Optional
+
+VECTOR_DIM = 256
+SCHEMA_VERSION = "2"
+
+STOPWORDS = {
+    "a", "about", "above", "after", "again", "all", "am", "an", "and", "any", "are", "as",
+    "at", "be", "been", "before", "being", "below", "between", "both", "but", "by", "can",
+    "did", "do", "does", "doing", "down", "during", "each", "few", "for", "from", "further",
+    "had", "has", "have", "having", "he", "her", "here", "hers", "herself", "him", "himself",
+    "his", "how", "i", "if", "in", "into", "is", "it", "its", "itself", "me", "more", "most",
+    "my", "myself", "no", "nor", "not", "of", "off", "on", "once", "only", "or", "other",
+    "our", "ours", "ourselves", "out", "over", "own", "same", "she", "should", "so", "some",
+    "such", "than", "that", "the", "their", "theirs", "them", "themselves", "then", "there",
+    "these", "they", "this", "those", "through", "to", "too", "under", "until", "up", "very",
+    "was", "we", "were", "what", "when", "where", "which", "while", "who", "whom", "why",
+    "will", "with", "you", "your", "yours", "yourself", "yourselves",
+}
+
+_WORD_RE = re.compile(r"[a-z0-9][a-z0-9\-_']*")
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def tokenize(text: str) -> list[str]:
+    return [t for t in _WORD_RE.findall((text or "").lower()) if len(t) > 1 and t not in STOPWORDS]
+
+
+def embed(text: str) -> array:
+    """Signed hashing of tokens into a fixed-size, L2-normalised vector."""
+    vec = [0.0] * VECTOR_DIM
+    for token in tokenize(text):
+        digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
+        index = int.from_bytes(digest[:4], "big") % VECTOR_DIM
+        sign = 1.0 if digest[4] & 1 else -1.0
+        weight = 1.0 + math.log(1.0 + len(token) / 4.0)
+        vec[index] += sign * weight
+    norm = math.sqrt(sum(v * v for v in vec))
+    if norm == 0:
+        return array("f", [0.0] * VECTOR_DIM)
+    return array("f", [v / norm for v in vec])
+
+
+def cosine(a: array, b: array) -> float:
+    if not a or not b:
+        return 0.0
+    return sum(x * y for x, y in zip(a, b))
+
+
+def content_sha(text: str) -> str:
+    return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()
+
+
+def chunk_text(text: str, size: int, overlap: int) -> list[tuple[str, int, int]]:
+    """Split on paragraph boundaries where possible, never mid-word."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    size = max(200, size)
+    overlap = max(0, min(overlap, size // 2))
+    chunks: list[tuple[str, int, int]] = []
+    start = 0
+    length = len(text)
+    while start < length:
+        end = min(start + size, length)
+        if end < length:
+            window = text[start:end]
+            for sep in ("\n\n", ". ", "\n", " "):
+                cut = window.rfind(sep)
+                if cut > size * 0.5:
+                    end = start + cut + len(sep)
+                    break
+        piece = text[start:end].strip()
+        if piece:
+            chunks.append((piece, start, end))
+        if end >= length:
+            break
+        start = max(end - overlap, start + 1)
+    return chunks
+
+
+class Store:
+    """SQLite-backed storage for documents, retrieval index and activity."""
+
+    def __init__(self, data_dir: str | os.PathLike, chunk_size: int = 900, chunk_overlap: int = 150):
+        self.data_dir = os.path.abspath(str(data_dir))
+        os.makedirs(self.data_dir, exist_ok=True)
+        self.db_path = os.path.join(self.data_dir, "prodintel.sqlite3")
+        self.chunk_size = chunk_size
+        self.chunk_overlap = chunk_overlap
+        self._lock = threading.RLock()
+        self._init_schema()
+
+    # ------------------------------------------------------------------ infra
+    @contextmanager
+    def conn(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            connection = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=NORMAL")
+            connection.execute("PRAGMA busy_timeout=15000")
+            connection.execute("PRAGMA foreign_keys=ON")
+            try:
+                yield connection
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                connection.close()
+
+    def _init_schema(self) -> None:
+        with self.conn() as c:
+            c.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS documents (
+                    id           TEXT PRIMARY KEY,
+                    source_type  TEXT NOT NULL,
+                    title        TEXT NOT NULL,
+                    body         TEXT NOT NULL,
+                    author       TEXT,
+                    created_at   TEXT,
+                    tags         TEXT DEFAULT '[]',
+                    related_ids  TEXT DEFAULT '[]',
+                    dataset      TEXT NOT NULL DEFAULT 'sample',
+                    session_id   TEXT,
+                    content_sha  TEXT,
+                    char_count   INTEGER DEFAULT 0,
+                    chunk_count  INTEGER DEFAULT 0,
+                    ingested_at  TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_documents_dataset ON documents(dataset);
+                CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_type);
+                CREATE INDEX IF NOT EXISTS idx_documents_sha ON documents(content_sha);
+
+                CREATE TABLE IF NOT EXISTS chunks (
+                    id          TEXT PRIMARY KEY,
+                    doc_id      TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    idx         INTEGER NOT NULL,
+                    text        TEXT NOT NULL,
+                    char_start  INTEGER,
+                    char_end    INTEGER,
+                    vec         BLOB
+                );
+                CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id);
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+                    chunk_id UNINDEXED,
+                    doc_id UNINDEXED,
+                    text,
+                    tokenize = 'porter unicode61'
+                );
+
+                CREATE TABLE IF NOT EXISTS queries (
+                    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts             TEXT NOT NULL,
+                    session_id     TEXT,
+                    question       TEXT NOT NULL,
+                    answer         TEXT,
+                    model          TEXT,
+                    latency_ms     INTEGER,
+                    citation_count INTEGER DEFAULT 0,
+                    status         TEXT NOT NULL DEFAULT 'ok',
+                    error          TEXT,
+                    tokens_in      INTEGER,
+                    tokens_out     INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS idx_queries_ts ON queries(ts);
+
+                CREATE TABLE IF NOT EXISTS query_citations (
+                    query_id INTEGER NOT NULL REFERENCES queries(id) ON DELETE CASCADE,
+                    doc_id   TEXT NOT NULL,
+                    rank     INTEGER,
+                    score    REAL
+                );
+
+                CREATE TABLE IF NOT EXISTS ingest_jobs (
+                    id          TEXT PRIMARY KEY,
+                    kind        TEXT NOT NULL,
+                    status      TEXT NOT NULL,
+                    started_at  TEXT NOT NULL,
+                    finished_at TEXT,
+                    documents   INTEGER DEFAULT 0,
+                    chunks      INTEGER DEFAULT 0,
+                    errors      TEXT DEFAULT '[]',
+                    detail      TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS research_jobs (
+                    id           TEXT PRIMARY KEY,
+                    question     TEXT NOT NULL,
+                    session_id   TEXT,
+                    status       TEXT NOT NULL,
+                    stage        TEXT NOT NULL,
+                    stage_detail TEXT,
+                    started_at   TEXT NOT NULL,
+                    updated_at   TEXT NOT NULL,
+                    finished_at  TEXT,
+                    model        TEXT,
+                    result_md    TEXT,
+                    citations    TEXT DEFAULT '[]',
+                    error        TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS memories (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    type       TEXT NOT NULL,
+                    content    TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(session_id);
+
+                CREATE TABLE IF NOT EXISTS meta (
+                    key   TEXT PRIMARY KEY,
+                    value TEXT
+                );
+                """
+            )
+            c.execute(
+                "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,)
+            )
+
+    # ------------------------------------------------------------- documents
+    def upsert_document(self, doc: dict, dataset: str, session_id: Optional[str] = None) -> dict:
+        doc_id = str(doc["id"]).strip()
+        body = str(doc.get("body") or "")
+        chunks = chunk_text(body, self.chunk_size, self.chunk_overlap)
+        with self.conn() as c:
+            c.execute("DELETE FROM chunks_fts WHERE doc_id = ?", (doc_id,))
+            c.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+            c.execute(
+                """
+                INSERT INTO documents (id, source_type, title, body, author, created_at, tags,
+                                       related_ids, dataset, session_id, content_sha, char_count,
+                                       chunk_count, ingested_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    source_type=excluded.source_type, title=excluded.title, body=excluded.body,
+                    author=excluded.author, created_at=excluded.created_at, tags=excluded.tags,
+                    related_ids=excluded.related_ids, dataset=excluded.dataset,
+                    session_id=excluded.session_id, content_sha=excluded.content_sha,
+                    char_count=excluded.char_count, chunk_count=excluded.chunk_count,
+                    ingested_at=excluded.ingested_at
+                """,
+                (
+                    doc_id,
+                    str(doc.get("source_type") or "document"),
+                    str(doc.get("title") or doc_id),
+                    body,
+                    doc.get("author") or "",
+                    doc.get("created_at") or utc_now(),
+                    json.dumps(doc.get("tags") or []),
+                    json.dumps(doc.get("related_ids") or []),
+                    dataset,
+                    session_id,
+                    content_sha(body),
+                    len(body),
+                    len(chunks),
+                    utc_now(),
+                ),
+            )
+            title = str(doc.get("title") or doc_id)
+            tags = doc.get("tags") or []
+            tag_text = " ".join(str(tag) for tag in tags if isinstance(tag, str))
+            for index, (text, start, end) in enumerate(chunks):
+                chunk_id = f"{doc_id}#{index}"
+                # The title is indexed with every chunk: a question about "search timeouts"
+                # should reach the document whose title says exactly that.
+                c.execute(
+                    "INSERT INTO chunks (id, doc_id, idx, text, char_start, char_end, vec) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (chunk_id, doc_id, index, text, start, end,
+                     embed(f"{title} {tag_text} {text}").tobytes()),
+                )
+                c.execute(
+                    "INSERT INTO chunks_fts (chunk_id, doc_id, text) VALUES (?, ?, ?)",
+                    (chunk_id, doc_id, f"{title}\n{tag_text}\n{text}"),
+                )
+        return {"id": doc_id, "chunks": len(chunks), "chars": len(body)}
+
+    def find_by_content_sha(self, sha: str) -> Optional[dict]:
+        with self.conn() as c:
+            row = c.execute(
+                "SELECT id, title, source_type FROM documents WHERE content_sha = ? LIMIT 1", (sha,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def delete_document(self, doc_id: str) -> bool:
+        with self.conn() as c:
+            existing = c.execute("SELECT id FROM documents WHERE id = ?", (doc_id,)).fetchone()
+            if not existing:
+                return False
+            c.execute("DELETE FROM chunks_fts WHERE doc_id = ?", (doc_id,))
+            c.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+            c.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+        return True
+
+    def get_document(self, doc_id: str, include_chunks: bool = False) -> Optional[dict]:
+        with self.conn() as c:
+            row = c.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+            if not row:
+                return None
+            document = self._document_row(row)
+            if include_chunks:
+                chunks = c.execute(
+                    "SELECT idx, text, char_start, char_end FROM chunks WHERE doc_id = ? ORDER BY idx",
+                    (doc_id,),
+                ).fetchall()
+                document["chunks"] = [dict(chunk) for chunk in chunks]
+        return document
+
+    def list_documents(
+        self,
+        limit: int = 25,
+        offset: int = 0,
+        search: Optional[str] = None,
+        source_type: Optional[str] = None,
+        dataset: Optional[str] = None,
+        session_id: Optional[str] = None,
+    ) -> dict:
+        where = ["1=1"]
+        params: list[Any] = []
+        if search:
+            where.append("(title LIKE ? OR body LIKE ?)")
+            params.extend([f"%{search}%", f"%{search}%"])
+        if source_type:
+            where.append("source_type = ?")
+            params.append(source_type)
+        if dataset:
+            where.append("dataset = ?")
+            params.append(dataset)
+        if session_id:
+            where.append("session_id = ?")
+            params.append(session_id)
+        clause = " AND ".join(where)
+        with self.conn() as c:
+            total = c.execute(f"SELECT COUNT(*) AS n FROM documents WHERE {clause}", params).fetchone()["n"]
+            rows = c.execute(
+                f"""SELECT id, source_type, title, author, created_at, dataset, session_id,
+                           char_count, chunk_count, ingested_at, substr(body, 1, 240) AS preview
+                    FROM documents WHERE {clause}
+                    ORDER BY ingested_at DESC, title ASC LIMIT ? OFFSET ?""",
+                [*params, limit, offset],
+            ).fetchall()
+        return {"total": total, "items": [dict(row) for row in rows]}
+
+    def source_types(self) -> list[dict]:
+        with self.conn() as c:
+            rows = c.execute(
+                "SELECT source_type, COUNT(*) AS count FROM documents GROUP BY source_type ORDER BY count DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    def _document_row(row: sqlite3.Row) -> dict:
+        data = dict(row)
+        for key in ("tags", "related_ids"):
+            if isinstance(data.get(key), str):
+                try:
+                    data[key] = json.loads(data[key])
+                except json.JSONDecodeError:
+                    data[key] = []
+        return data
+
+    # ------------------------------------------------------------- retrieval
+    def bm25_search(self, terms: list[str], limit: int = 40) -> list[dict]:
+        if not terms:
+            return []
+        match = " OR ".join(f'"{term}"' for term in terms[:24])
+        with self.conn() as c:
+            try:
+                rows = c.execute(
+                    """
+                    SELECT f.chunk_id AS chunk_id, f.doc_id AS doc_id,
+                           bm25(chunks_fts) AS rank, ch.text AS text, ch.idx AS idx
+                    FROM chunks_fts f
+                    JOIN chunks ch ON ch.id = f.chunk_id
+                    WHERE chunks_fts MATCH ?
+                    ORDER BY rank
+                    LIMIT ?
+                    """,
+                    (match, limit),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                return []
+        results = []
+        for row in rows:
+            # bm25() returns a negative score where more negative is better.
+            results.append({"chunk_id": row["chunk_id"], "doc_id": row["doc_id"],
+                            "score": -float(row["rank"]), "text": row["text"], "idx": row["idx"]})
+        return results
+
+    def vector_search(self, query: str, limit: int = 40) -> list[dict]:
+        query_vec = embed(query)
+        if not any(query_vec):
+            return []
+        scored: list[tuple[float, sqlite3.Row]] = []
+        with self.conn() as c:
+            rows = c.execute("SELECT id AS chunk_id, doc_id, idx, text, vec FROM chunks").fetchall()
+        for row in rows:
+            stored = array("f")
+            stored.frombytes(row["vec"] or b"")
+            score = cosine(query_vec, stored)
+            if score > 0.05:
+                scored.append((score, row))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [
+            {"chunk_id": row["chunk_id"], "doc_id": row["doc_id"], "score": score,
+             "text": row["text"], "idx": row["idx"]}
+            for score, row in scored[:limit]
+        ]
+
+    def documents_by_ids(self, ids: Iterable[str]) -> dict[str, dict]:
+        ids = [i for i in dict.fromkeys(ids) if i]
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        with self.conn() as c:
+            rows = c.execute(f"SELECT * FROM documents WHERE id IN ({placeholders})", ids).fetchall()
+        return {row["id"]: self._document_row(row) for row in rows}
+
+    def related_documents(self, doc_id: str, limit: int = 3) -> list[dict]:
+        document = self.get_document(doc_id)
+        if not document:
+            return []
+        tags = [tag for tag in document.get("tags") or [] if isinstance(tag, str)]
+        found: dict[str, dict] = {}
+        with self.conn() as c:
+            for tag in tags:
+                rows = c.execute(
+                    "SELECT id, title, source_type, dataset FROM documents "
+                    "WHERE id != ? AND tags LIKE ? LIMIT ?",
+                    (doc_id, f'%"{tag}"%', limit),
+                ).fetchall()
+                for row in rows:
+                    found.setdefault(row["id"], dict(row))
+        for related_id in document.get("related_ids") or []:
+            extra = self.get_document(str(related_id))
+            if extra:
+                found.setdefault(extra["id"], {
+                    "id": extra["id"], "title": extra["title"],
+                    "source_type": extra["source_type"], "dataset": extra["dataset"],
+                })
+        return list(found.values())[:limit]
+
+    # --------------------------------------------------------------- history
+    def record_query(
+        self,
+        question: str,
+        session_id: Optional[str],
+        answer: Optional[str],
+        model: Optional[str],
+        latency_ms: int,
+        citations: list[dict],
+        status: str = "ok",
+        error: Optional[str] = None,
+        tokens_in: Optional[int] = None,
+        tokens_out: Optional[int] = None,
+    ) -> int:
+        with self.conn() as c:
+            cursor = c.execute(
+                """INSERT INTO queries (ts, session_id, question, answer, model, latency_ms,
+                                        citation_count, status, error, tokens_in, tokens_out)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (utc_now(), session_id, question, answer, model, latency_ms, len(citations),
+                 status, error, tokens_in, tokens_out),
+            )
+            query_id = int(cursor.lastrowid)
+            for rank, citation in enumerate(citations):
+                c.execute(
+                    "INSERT INTO query_citations (query_id, doc_id, rank, score) VALUES (?, ?, ?, ?)",
+                    (query_id, citation.get("id"), rank, float(citation.get("score") or 0.0)),
+                )
+        return query_id
+
+    def list_history(self, limit: int = 25, offset: int = 0, session_id: Optional[str] = None,
+                     search: Optional[str] = None) -> dict:
+        where = ["1=1"]
+        params: list[Any] = []
+        if session_id:
+            where.append("session_id = ?")
+            params.append(session_id)
+        if search:
+            where.append("(question LIKE ? OR answer LIKE ?)")
+            params.extend([f"%{search}%", f"%{search}%"])
+        clause = " AND ".join(where)
+        with self.conn() as c:
+            total = c.execute(f"SELECT COUNT(*) AS n FROM queries WHERE {clause}", params).fetchone()["n"]
+            rows = c.execute(
+                f"""SELECT id, ts, session_id, question, answer, model, latency_ms,
+                           citation_count, status, error
+                    FROM queries WHERE {clause} ORDER BY id DESC LIMIT ? OFFSET ?""",
+                [*params, limit, offset],
+            ).fetchall()
+        return {"total": total, "items": [dict(row) for row in rows]}
+
+    def delete_history(self, query_id: Optional[int] = None) -> int:
+        with self.conn() as c:
+            if query_id is None:
+                cursor = c.execute("DELETE FROM queries")
+            else:
+                cursor = c.execute("DELETE FROM queries WHERE id = ?", (query_id,))
+            return cursor.rowcount
+
+    # ------------------------------------------------------------------ jobs
+    def create_ingest_job(self, kind: str) -> str:
+        job_id = f"ing-{uuid.uuid4().hex[:12]}"
+        with self.conn() as c:
+            c.execute(
+                "INSERT INTO ingest_jobs (id, kind, status, started_at) VALUES (?, ?, 'running', ?)",
+                (job_id, kind, utc_now()),
+            )
+        return job_id
+
+    def finish_ingest_job(self, job_id: str, documents: int, chunks: int,
+                          errors: list[str], detail: Optional[str] = None,
+                          status: str = "completed") -> None:
+        with self.conn() as c:
+            c.execute(
+                """UPDATE ingest_jobs SET status = ?, finished_at = ?, documents = ?,
+                          chunks = ?, errors = ?, detail = ? WHERE id = ?""",
+                (status, utc_now(), documents, chunks, json.dumps(errors), detail, job_id),
+            )
+
+    def list_ingest_jobs(self, limit: int = 10) -> list[dict]:
+        with self.conn() as c:
+            rows = c.execute(
+                "SELECT * FROM ingest_jobs ORDER BY started_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        jobs = []
+        for row in rows:
+            job = dict(row)
+            job["errors"] = json.loads(job.get("errors") or "[]")
+            jobs.append(job)
+        return jobs
+
+    def create_research_job(self, question: str, session_id: Optional[str]) -> str:
+        job_id = f"res-{uuid.uuid4().hex[:12]}"
+        stamp = utc_now()
+        with self.conn() as c:
+            c.execute(
+                """INSERT INTO research_jobs (id, question, session_id, status, stage, stage_detail,
+                                              started_at, updated_at)
+                   VALUES (?, ?, ?, 'running', 'planning', 'Decomposing the question', ?, ?)""",
+                (job_id, question, session_id, stamp, stamp),
+            )
+        return job_id
+
+    def update_research_job(self, job_id: str, **fields: Any) -> None:
+        allowed = {"status", "stage", "stage_detail", "model", "result_md", "citations", "error", "finished_at"}
+        updates = {key: value for key, value in fields.items() if key in allowed}
+        if not updates:
+            return
+        if "citations" in updates and not isinstance(updates["citations"], str):
+            updates["citations"] = json.dumps(updates["citations"])
+        updates["updated_at"] = utc_now()
+        assignments = ", ".join(f"{key} = ?" for key in updates)
+        with self.conn() as c:
+            c.execute(
+                f"UPDATE research_jobs SET {assignments} WHERE id = ?",
+                [*updates.values(), job_id],
+            )
+
+    def get_research_job(self, job_id: str) -> Optional[dict]:
+        with self.conn() as c:
+            row = c.execute("SELECT * FROM research_jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            return None
+        job = dict(row)
+        job["citations"] = json.loads(job.get("citations") or "[]")
+        return job
+
+    def list_research_jobs(self, limit: int = 10) -> list[dict]:
+        with self.conn() as c:
+            rows = c.execute(
+                "SELECT id, question, status, stage, started_at, finished_at, model, error "
+                "FROM research_jobs ORDER BY started_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # --------------------------------------------------------------- memory
+    def save_memory(self, session_id: str, memory_type: str, content: Any) -> dict:
+        with self.conn() as c:
+            cursor = c.execute(
+                "INSERT INTO memories (session_id, type, content, created_at) VALUES (?, ?, ?, ?)",
+                (session_id, memory_type, json.dumps(content), utc_now()),
+            )
+            memory_id = int(cursor.lastrowid)
+        return {"id": memory_id, "session_id": session_id, "type": memory_type,
+                "content": content, "created_at": utc_now()}
+
+    def get_memory(self, session_id: str) -> list[dict]:
+        with self.conn() as c:
+            rows = c.execute(
+                "SELECT * FROM memories WHERE session_id = ? ORDER BY id ASC", (session_id,)
+            ).fetchall()
+        memories = []
+        for row in rows:
+            memory = dict(row)
+            try:
+                memory["content"] = json.loads(memory["content"])
+            except (json.JSONDecodeError, TypeError):
+                pass
+            memories.append(memory)
+        return memories
+
+    # ------------------------------------------------------------------ meta
+    def get_meta(self, key: str) -> Optional[str]:
+        with self.conn() as c:
+            row = c.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self.conn() as c:
+            c.execute(
+                "INSERT INTO meta(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
+    # ----------------------------------------------------------------- stats
+    def counts(self) -> dict:
+        with self.conn() as c:
+            documents = c.execute("SELECT COUNT(*) AS n FROM documents").fetchone()["n"]
+            uploads = c.execute("SELECT COUNT(*) AS n FROM documents WHERE dataset = 'upload'").fetchone()["n"]
+            sample = c.execute("SELECT COUNT(*) AS n FROM documents WHERE dataset = 'sample'").fetchone()["n"]
+            chunks = c.execute("SELECT COUNT(*) AS n FROM chunks").fetchone()["n"]
+            queries = c.execute("SELECT COUNT(*) AS n FROM queries").fetchone()["n"]
+            sessions = c.execute(
+                "SELECT COUNT(DISTINCT session_id) AS n FROM queries WHERE session_id IS NOT NULL AND session_id != ''"
+            ).fetchone()["n"]
+            indexed_at = c.execute("SELECT MAX(ingested_at) AS ts FROM documents").fetchone()["ts"]
+        return {
+            "documents": documents,
+            "uploads": uploads,
+            "sample_documents": sample,
+            "chunks": chunks,
+            "queries": queries,
+            "sessions": sessions,
+            "last_indexed_at": indexed_at,
+        }
+
+    def stats(self, days: int = 14) -> dict:
+        counts = self.counts()
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00Z")
+        with self.conn() as c:
+            per_day = c.execute(
+                """SELECT substr(ts, 1, 10) AS day, COUNT(*) AS count,
+                          SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok
+                   FROM queries WHERE ts >= ? GROUP BY day ORDER BY day""",
+                (since,),
+            ).fetchall()
+            latencies = [
+                row["latency_ms"] for row in c.execute(
+                    "SELECT latency_ms FROM queries WHERE status = 'ok' AND latency_ms IS NOT NULL "
+                    "ORDER BY id DESC LIMIT 500"
+                ).fetchall()
+            ]
+            models = c.execute(
+                "SELECT model, COUNT(*) AS count FROM queries WHERE model IS NOT NULL "
+                "GROUP BY model ORDER BY count DESC"
+            ).fetchall()
+            top_cited = c.execute(
+                """SELECT d.id AS id, d.title AS title, d.source_type AS source_type,
+                          COUNT(*) AS citations
+                   FROM query_citations qc JOIN documents d ON d.id = qc.doc_id
+                   GROUP BY d.id ORDER BY citations DESC LIMIT 6"""
+            ).fetchall()
+            recent = c.execute(
+                "SELECT id, ts, question, status, citation_count, latency_ms FROM queries "
+                "ORDER BY id DESC LIMIT 6"
+            ).fetchall()
+        latencies.sort()
+        average = round(sum(latencies) / len(latencies)) if latencies else 0
+        p95 = latencies[int(len(latencies) * 0.95) - 1] if len(latencies) >= 20 else (latencies[-1] if latencies else 0)
+        return {
+            **counts,
+            "window_days": days,
+            "queries_per_day": [dict(row) for row in per_day],
+            "average_latency_ms": average,
+            "p95_latency_ms": p95,
+            "models": [dict(row) for row in models],
+            "top_cited_documents": [dict(row) for row in top_cited],
+            "recent_queries": [dict(row) for row in recent],
+            "source_types": self.source_types(),
+            "ingest_jobs": self.list_ingest_jobs(limit=5),
+        }
+
+    # ---------------------------------------------------------------- checks
+    def health(self) -> dict:
+        try:
+            with self.conn() as c:
+                c.execute("SELECT 1").fetchone()
+                fts = c.execute("SELECT count(*) AS n FROM chunks_fts").fetchone()["n"]
+            writable = os.access(self.data_dir, os.W_OK)
+            return {"database": "ok", "fts_index": "ok", "fts_rows": fts,
+                    "writable": writable, "path": self.db_path}
+        except Exception as exc:  # pragma: no cover - reported, not raised
+            return {"database": "error", "detail": str(exc), "path": self.db_path}
