@@ -3,7 +3,7 @@
 Master readiness record for this project. One row per project lives in the portfolio copy; this file is the
 detail behind ProdIntel's row. Every claim carries the measurement or the source that produced it.
 
-Last updated: 14 Dec 2026, 01:10 IST.
+Last updated: 14 Dec 2026, 02:10 IST.
 
 ## Status
 
@@ -18,8 +18,11 @@ Last updated: 14 Dec 2026, 01:10 IST.
 | P0 ingestion error reporting | VERIFIED live | status, errors[], detail surfaced in the activity list; jobs now close with their document or with the process |
 | P0 background ingestion | VERIFIED live | serial bounded worker; unrelated requests answered in 0.69–1.21 s during an ingest that previously blocked them for 60 s+ |
 | P0 CLS | IMPLEMENTED, TESTING | fix in `bda1473`: real layout from first paint with em dashes, frame removed, notice taken out of the document flow. Same recorder, same host, before and after: **CLS 0.441 -> 0.025** (two runs each). The CLS delta is the finding. The absolute figures from those runs (LCP, TBT, performance score) were taken on a single-CPU host with software WebGL and are indicative only, not controlled measurements. **Not deployed**, so not VERIFIED |
-| P1 collections and workspaces | IMPLEMENTING | store layer and API in `78821c9` and `c4963ee`; retrieval scoping enforced inside `Retriever.search`; leak tests in place. Frontend surface not built |
-| P1 saved searches, saved evidence, conversation history, exportable reports | NOT STARTED | — |
+| P1 collections and workspaces | IMPLEMENTED, TESTING | store layer and API in `78821c9` and `c4963ee`; retrieval scoping enforced inside `Retriever.search`, not in the UI, with leak tests; panel on the Knowledge view in `84f3585`, verified by click-through against the live API (create, add INT-03, remove, delete, console clean); scoped answers verified in `90660e7` by asking inside a two-document collection and watching the answer cite only those two. **Not deployed** |
+| P1 saved searches | IMPLEMENTED, TESTING | both stores and `/api/saved-searches` in `724dcba`; Ask surface saves the question with its source type, uploaded-only flag and collection scope, then runs or forgets it. Verified by click-through against the live API (save, row appears, delete, list empty afterwards). **Not deployed** |
+| P1 saved evidence | IMPLEMENTED, TESTING | both stores and `/api/saved-evidence` in `d78f602`; a pinned passage keeps its document id, title and the question it answered; POST refuses an unknown document id. Verified by click-through against the live API (6 citations, pin, row appears, forget, list empty afterwards), console clean. **Not deployed** |
+| P1 conversation history | VERIFIED live | `/api/history` scoped by session, rendered in the Ask rail; reload button re-reads it |
+| P1 exportable reports | NOT STARTED | — |
 | P2 hybrid search, reranking, query rewriting, document comparison, conflict detection | PARTIAL | hybrid lexical + vector retrieval with reciprocal rank fusion is live; the rest is not started |
 
 ## Measured performance
