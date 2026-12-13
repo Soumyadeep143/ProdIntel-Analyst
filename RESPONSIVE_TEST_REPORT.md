@@ -11,6 +11,26 @@ QA_VIEWS=overview,ask,knowledge QA_SETTLE_MS=1000 \
 The harness records a full-page screenshot per view and viewport, the horizontal overflow in CSS pixels,
 touch targets under 32px, and every console or page error. It exits non-zero on overflow or console errors.
 
+## CLS: what was tried late on 13 Dec, measured, and not shipped
+
+Deployed build `6795c96` measures CLS 0.441 on Lighthouse mobile. Three attempts, all measured locally on the
+allowlisted localhost origin against the production API, none deployed:
+
+| Attempt | CLS | LCP | Why it was not shipped |
+| --- | --- | --- | --- |
+| Reserve loaded heights in a separate skeleton and add the split row to the frame | 0.795 | 4.4 s | Worse than deployed. A separate tree cannot be height-matched: blocks are added and removed, not filled in |
+| Render the real Overview tree from first paint with em-dash placeholders | 0.111 | 10.6 s | CLS improved four-fold, but LCP went from 4.4 s to 10.6 s because the app mounts the whole tree, corpus map and donut included, before the hero repaints |
+| Hydrate the prerendered frame instead of discarding it | not reached | not reached | Needs the served markup to match the client's first render across the whole shell, not only Overview |
+
+Shift probe on the deployed build, PerformanceObserver at 412x823:
+
+- 685 ms: 0.10, the prerendered footnote is removed when React clears the container
+- 3183 ms: 0.04, the kpi grid reflows from 248 px to 211 px
+- 3489 ms (skeleton experiment): 0.75, the loading state's own split block removed
+
+The first is the frame being thrown away: `createRoot` clears the container, so every served node is destroyed
+and rebuilt. Hydration is the fix for that boundary; the em-dash tree alone leaves a 0.11 floor.
+
 ## The invisible-card fault, 13 Dec 22:10 IST
 
 Found by scrolling the whole page and re-measuring, which is now part of the audit.
