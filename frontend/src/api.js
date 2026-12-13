@@ -1,96 +1,105 @@
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+const RAW_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
+export const API_BASE = RAW_BASE.replace(/\/$/, '')
 
-export async function fetchHealth() {
-  const resp = await fetch(`${API_BASE_URL}/health`);
-  if (!resp.ok) throw new Error('Health check failed');
-  return resp.json();
-}
-
-export async function triggerIngestion() {
-  const resp = await fetch(`${API_BASE_URL}/ingest`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  if (!resp.ok) throw new Error('Ingestion failed');
-  return resp.json();
-}
-
-export async function uploadDocument(file, sessionId) {
-  const formData = new FormData();
-  formData.append('file', file);
-  
-  let url = `${API_BASE_URL}/upload`;
-  if (sessionId) {
-    url += `?session_id=${encodeURIComponent(sessionId)}`;
+export class ApiError extends Error {
+  constructor(message, { status = 0, code = 'request_failed', payload = null } = {}) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+    this.payload = payload
   }
-  
-  const resp = await fetch(url, {
-    method: 'POST',
-    body: formData,
-  });
-  if (!resp.ok) {
-    const errorData = await resp.json().catch(() => ({}));
-    throw new Error(errorData.detail || 'Upload failed');
+}
+
+async function request(path, { method = 'GET', body, params, timeout = 60000 } = {}) {
+  const url = new URL(API_BASE + path)
+  if (params) {
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, value)
+    })
   }
-  return resp.json();
-}
-
-export async function sendQuery(question, sessionId, uploadedOnly = false) {
-  const resp = await fetch(`${API_BASE_URL}/query`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ 
-      question, 
-      session_id: sessionId || null,
-      uploaded_only: uploadedOnly
-    }),
-  });
-  if (!resp.ok) throw new Error('Query request failed');
-  return resp.json();
-}
-
-export async function sendResearch(question, sessionId) {
-  const resp = await fetch(`${API_BASE_URL}/research`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question, session_id: sessionId || null }),
-  });
-  if (!resp.ok) throw new Error('Research request failed');
-  return resp.json();
-}
-
-export async function fetchMemory(sessionId) {
-  if (!sessionId) return [];
-  const resp = await fetch(`${API_BASE_URL}/memory/${sessionId}`);
-  if (!resp.ok) throw new Error('Failed to fetch memory');
-  return resp.json();
-}
-
-export async function saveMemory(sessionId, type, content) {
-  const resp = await fetch(`${API_BASE_URL}/memory`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session_id: sessionId, type, content }),
-  });
-  if (!resp.ok) throw new Error('Failed to save memory');
-  return resp.json();
-}
-
-export async function runEvals() {
-  const resp = await fetch(`${API_BASE_URL}/evals/run`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  if (!resp.ok) throw new Error('Evaluation harness failed');
-  return resp.json();
-}
-
-export async function fetchUploadedDocuments(sessionId) {
-  let url = `${API_BASE_URL}/documents/uploaded`;
-  if (sessionId) {
-    url += `?session_id=${encodeURIComponent(sessionId)}`;
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeout)
+  let response
+  try {
+    response = await fetch(url, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    })
+  } catch (error) {
+    clearTimeout(timer)
+    if (error.name === 'AbortError') {
+      throw new ApiError('The request timed out. The API may be waking up; try again.', { code: 'timeout' })
+    }
+    throw new ApiError(`Cannot reach the API at ${API_BASE}.`, { code: 'network_error' })
   }
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error('Failed to fetch uploaded documents');
-  return resp.json();
+  clearTimeout(timer)
+
+  const text = await response.text()
+  let payload = null
+  if (text) {
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      payload = { detail: text }
+    }
+  }
+  if (!response.ok) {
+    const message =
+      payload?.error?.message ||
+      (typeof payload?.detail === 'string' ? payload.detail : null) ||
+      `Request failed with status ${response.status}`
+    throw new ApiError(message, {
+      status: response.status,
+      code: payload?.error?.code || `http_${response.status}`,
+      payload,
+    })
+  }
+  return payload
+}
+
+export const api = {
+  health: (probe = false) => request('/api/health', { params: probe ? { probe: 'true' } : undefined, timeout: 30000 }),
+  systemInfo: () => request('/api/system/info'),
+  models: (refresh = false) => request('/api/models', { params: refresh ? { refresh: 'true' } : undefined, timeout: 20000 }),
+  stats: (days = 14) => request('/api/stats', { params: { days } }),
+  documents: (params) => request('/api/documents', { params }),
+  document: (id) => request(`/api/documents/${encodeURIComponent(id)}`),
+  deleteDocument: (id) => request(`/api/documents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  ingestJobs: (limit = 10) => request('/api/ingest/jobs', { params: { limit } }),
+  reseedSample: () => request('/api/ingest', { method: 'POST', body: { mode: 'sample' }, timeout: 90000 }),
+  query: (payload) => request('/api/query', { method: 'POST', body: payload, timeout: 90000 }),
+  history: (params) => request('/api/history', { params }),
+  clearHistory: () => request('/api/history', { method: 'DELETE' }),
+  deleteHistoryItem: (id) => request(`/api/history/${id}`, { method: 'DELETE' }),
+  startResearch: (payload) => request('/api/research', { method: 'POST', body: payload }),
+  researchJob: (id) => request(`/api/research/${encodeURIComponent(id)}`),
+  researchList: (limit = 10) => request('/api/research', { params: { limit } }),
+  runEvals: (k = 4) => request('/api/evals/run', { method: 'POST', params: { k }, timeout: 60000 }),
+  upload: async (file, { sessionId, onProgress } = {}) => {
+    const url = new URL(API_BASE + '/api/documents/upload')
+    if (sessionId) url.searchParams.set('session_id', sessionId)
+    const form = new FormData()
+    form.append('file', file)
+    // fetch cannot report upload progress; report start and finish honestly.
+    onProgress?.({ phase: 'uploading', size: file.size })
+    const response = await fetch(url, { method: 'POST', body: form })
+    const text = await response.text()
+    let payload = null
+    try {
+      payload = text ? JSON.parse(text) : null
+    } catch {
+      payload = { detail: text }
+    }
+    if (!response.ok) {
+      throw new ApiError(
+        payload?.error?.message || payload?.detail || `Upload failed (${response.status})`,
+        { status: response.status, code: payload?.error?.code || `http_${response.status}`, payload },
+      )
+    }
+    onProgress?.({ phase: 'done', size: file.size })
+    return payload
+  },
 }
