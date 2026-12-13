@@ -1,107 +1,161 @@
-# Product Intelligence Analyst (SaaS Decision Support Platform)
+# ProdIntel Analyst
 
-![Python](https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54)
-![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=for-the-badge&logo=fastapi)
-![React](https://img.shields.io/badge/react-%23202328.svg?style=for-the-badge&logo=react&logoColor=%2361DAFB)
-![Vite](https://img.shields.io/badge/vite-%23646CFF.svg?style=for-the-badge&logo=vite&logoColor=white)
-![SQLite](https://img.shields.io/badge/sqlite-%2307405e.svg?style=for-the-badge&logo=sqlite&logoColor=white)
-![ChromaDB](https://img.shields.io/badge/ChromaDB-0080FF?style=for-the-badge)
-![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)
-![Llama 3.3](https://img.shields.io/badge/Llama_3.3-orange?style=for-the-badge)
-[![Vercel Deployment](https://img.shields.io/badge/Vercel-Deployed-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://prodintel-analyst.vercel.app)
-[![Render Deployment](https://img.shields.io/badge/Render-Deployed-%2346E3B7.svg?style=for-the-badge&logo=render&logoColor=white)](https://prodintel-analyst.onrender.com/docs)
+Grounded product intelligence for a SaaS product team. Ingest support tickets, GitHub
+issues, PRDs, release notes, meeting notes and customer research, then ask questions
+that are answered **only** from those documents, with a citation on every claim.
 
-An autonomous AI-powered Product Intelligence Analyst for SaaS companies that ingests support tickets, GitHub issues, product documents (PRDs), meeting logs, and release notes to help teams analyze complaints, track trends, review system health, and generate deep research reports.
+- **Dashboard:** https://prodintel-analyst.vercel.app
+- **API:** https://prodintel-analyst.onrender.com · [OpenAPI docs](https://prodintel-analyst.onrender.com/docs) · [health](https://prodintel-analyst.onrender.com/health)
 
-The reasoning stack is powered by **Llama 3.3** via **Groq** for sub-second, highly structured agent inferences, combined with a local hybrid semantic vector (ChromaDB + SQLite) search engine.
-
-### 🌐 Live Cloud Deployments
-* **Live Web Dashboard (Vercel)**: [https://prodintel-analyst.vercel.app](https://prodintel-analyst.vercel.app)
-* **Live REST API Docs (Render Swagger)**: [https://prodintel-analyst.onrender.com/docs](https://prodintel-analyst.onrender.com/docs)
-* **Live API Health Check (Render)**: [https://prodintel-analyst.onrender.com/health](https://prodintel-analyst.onrender.com/health)
+![Python](https://img.shields.io/badge/python-3.10+-3670A0?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-005571?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB)
+![SQLite](https://img.shields.io/badge/SQLite-FTS5-07405e?logo=sqlite&logoColor=white)
+![Groq](https://img.shields.io/badge/Groq-gpt--oss--120b-f55036)
 
 ---
 
-## Repository Structure
-* `backend/` - Contains the FastAPI backend application, SQLite/ChromaDB databases, tests, and verification scripts.
-* `frontend/` - React + Vite SPA using MongoDB brand teals, Vanilla CSS layout styling, and interactive citation drawers.
+## What it does
 
----
+| Capability | How it works |
+| --- | --- |
+| **Grounded answers** | Hybrid retrieval over indexed chunks, then one model call constrained to the retrieved evidence. Answers cite document ids like `[SUP-1042]` and link to the exact passage. |
+| **Document ingestion** | Upload TXT, Markdown, JSON, CSV, DOCX or text-based PDF (10 MB cap). Every file is validated: type, size, readable text, duplicate content. Rejections explain why. |
+| **Knowledge base management** | Browse, filter, search, inspect and delete documents. Full text, chunk boundaries, tags and linked documents are visible per document. |
+| **Research briefs** | A five-stage pipeline (plan → analyse → validate → write) whose progress is read from the API, not animated in the browser. |
+| **Search history** | Every question is stored with its outcome (`ok`, `no_evidence`, `llm_error`), latency, model and citations. Filter, inspect and delete entries. |
+| **Analytics** | Question volume, latency (average and p95), model usage, most cited documents, source mix, ingestion runs. |
+| **System health** | Database and FTS status, storage durability, model resolution against the live Groq key, configuration limits. |
+| **Retrieval evaluation** | A labelled five-case harness reports recall@k, precision@k and MRR against the bundled corpus. |
 
-## 1. Backend Setup & Startup
+Nothing is mocked. If retrieval finds no evidence, the API says so instead of
+inventing an answer. If the model call fails, the API returns the model's own error
+code and still hands back the evidence it found.
 
-### Prerequisites
-* Python 3.10+
-* Groq API Key
+## Stack
 
-### Installation
-1. Navigate to the project root:
-   ```powershell
-   cd C:\Users\dell\ProdIntel_AI
-   ```
-2. Create and activate a Python virtual environment:
-   ```powershell
-   python -m venv .venv
-   .venv\Scripts\Activate.ps1
-   ```
-3. Install backend dependencies:
-   ```powershell
-   pip install -r requirements.txt
-   ```
-4. Create a `.env` file in the project root containing your Groq API Key:
-   ```env
-   GROQ_API_KEY=gsk_your_api_key_here
-   ```
+- **Backend:** FastAPI, SQLite (FTS5 for BM25 plus stored term vectors), httpx to Groq's OpenAI-compatible API, pypdf for PDFs.
+- **Model:** resolved at runtime from the models the supplied Groq key can actually list. `openai/gpt-oss-120b` is preferred; `GROQ_MODEL` pins a specific model.
+- **Frontend:** React 19 + Vite, hand-written CSS design system, inline SVG charts, no UI framework.
+- **Hosting:** Render (API, free plan) and Vercel (dashboard).
 
-### Start Backend Server
-Launch the FastAPI uvicorn development server:
-```powershell
-.venv\Scripts\uvicorn app.main:app --reload
+## Repository layout
+
 ```
-* **Swagger API UI**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-* **API Health Check**: [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health)
-
----
-
-## 2. Frontend Setup & Startup
-
-### Prerequisites
-* Node.js (v18+) and npm
-
-### Installation
-1. Open a new terminal tab, navigate to the `frontend/` directory, and install packages:
-   ```powershell
-   cd C:\Users\dell\ProdIntel_AI\frontend
-   npm install
-   npm install lucide-react
-   ```
-
-### Start Frontend Dev Server
-Start the React + Vite UI dev server:
-```powershell
-npm run dev
+backend/
+  app/
+    config.py      environment-driven settings and the storage report
+    store.py       SQLite storage: documents, chunks, FTS index, vectors, history, jobs
+    retrieval.py   hybrid retrieval (BM25 + term vectors) and citation building
+    llm.py         Groq client: model discovery, selection, error mapping
+    agents.py      five-stage research pipeline
+    evals.py       labelled retrieval evaluation
+    sample_data.py bundled sample corpus (21 documents, labelled sample data)
+    main.py        FastAPI app and routes
+  tests/           27 pytest tests, no network required
+frontend/
+  src/             React dashboard (views, components, design system)
+render.yaml        Render blueprint for the API
 ```
-* **UI Interface URL**: [http://localhost:5173/](http://localhost:5173/)
 
----
+## Local development
 
-## 3. Key User Workflows in the UI
+```bash
+# backend
+cd backend
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env          # add GROQ_API_KEY
+uvicorn app.main:app --reload  # http://localhost:8000/docs
 
-### A. Core Control Panel (Sidebar)
-* **Ingest Corpus**: Click "Re-Ingest 1K Docs" to automatically generate 1,000 realistic synthetic tickets and PRD records, storing metadata in SQLite and indexing vectors in ChromaDB.
-* **Session Manager**: Toggle between session IDs (e.g. `session_001`, `session_002`) to verify memory persistence. Persistent memories are displayed directly in the panel.
-* **Database Health**: Displays live indicators of SQLite and ChromaDB online status.
+# frontend
+cd frontend
+npm install
+VITE_API_BASE_URL=http://localhost:8000 npm run dev   # http://localhost:5173
+```
 
-### B. Q&A Chat Tab
-* Input queries (e.g., *"What problems are users reporting about search?"*).
-* Returns responses from Llama 3.3 with citation badges (e.g., `support_ticket-001`).
-* **Interactive Citations**: Click any citation badge to slide open a **side drawer** showing the full raw text content of that source document.
+The API seeds the bundled sample corpus on first start when the database is empty,
+so a fresh clone answers questions immediately.
 
-### C. Deep Research Tab
-* Enter research requests (e.g., *"Analyze billing complaints and make a report"*).
-* **Multi-Agent Pipeline Tracker**: Displays live stage indicators tracking the 5-stage agent flow (Planner → Retrieval → Analysis → Validation → Report Writer).
-* Returns a beautifully structured, citation-backed Markdown report.
+## Environment variables
 
-### D. System Evaluations Tab
-* Click "Run Evals" to execute the offline test harness (`POST /evals/run`).
-* Displays aggregated performance scores (**Precision**, **Recall**, and **Groundedness**) with detailed query breakdowns.
+| Name | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `GROQ_API_KEY` | yes | – | Groq API key used for answers and research. |
+| `GROQ_MODEL` | no | auto | Pin a model. Otherwise the first available model from `GROQ_MODEL_PREFERENCE` is used. |
+| `GROQ_MODEL_PREFERENCE` | no | `openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b,llama-3.1-8b-instant` | Ordered fallback list. |
+| `DATA_DIR` | no | `backend/data` | Directory holding `prodintel.sqlite3`. Point at a mounted volume for durable storage. |
+| `DURABLE_STORAGE` | no | `0` | Set to `1` when `DATA_DIR` is on persistent storage; `/api/health` reports it. |
+| `SEED_ON_STARTUP` | no | `1` | Seed the sample corpus when the database has no documents. Existing documents are never cleared. |
+| `ALLOWED_ORIGINS` | no | `*` | Comma-separated CORS origins. |
+| `MAX_UPLOAD_MB` | no | `10` | Per-file upload cap. |
+| `RETRIEVAL_TOP_K` | no | `6` | Citations per answer. |
+| `VITE_API_BASE_URL` | frontend | `http://localhost:8000` | API base URL baked into the dashboard build. |
+
+## API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/health` | Fast liveness check (no model call). |
+| GET | `/api/health` | Detailed health; `?probe=true` forces a live Groq check. |
+| GET | `/api/system/info` | Build, retrieval and limit configuration. |
+| GET | `/api/models` | Models the key can use, and the resolved one. |
+| GET | `/api/stats` | Analytics for the dashboard. |
+| GET | `/api/documents` | Paginated, filterable document list. |
+| GET | `/api/documents/{id}` | One document with chunks and linked documents. |
+| DELETE | `/api/documents/{id}` | Remove a document and its index entries. |
+| POST | `/api/documents/upload` | Upload and index one file (multipart). |
+| POST | `/api/ingest` | Batch JSON ingest, or `{"mode":"sample"}` to re-seed. |
+| GET | `/api/ingest/jobs` | Recent ingestion runs. |
+| POST | `/api/query` | Ask a question; returns answer, citations, model, latency. |
+| GET/DELETE | `/api/history` | Search history. |
+| POST | `/api/research` | Start a research brief. |
+| GET | `/api/research/{id}` | Poll a brief's stage and result. |
+| POST/GET | `/api/memory` | Session notes that are fed back into answers. |
+| POST | `/api/evals/run` | Retrieval evaluation (recall, precision, MRR). |
+
+## Tests
+
+```bash
+cd backend && python -m pytest -q      # 27 passed
+cd frontend && npm run build           # production build
+```
+
+The suite covers ingestion validation (type, size, empty text, duplicates), query
+success, the no-evidence path, model failure mapping, history persistence, retrieval
+filters, research job lifecycle and the evaluation baseline. The LLM is stubbed in
+tests, so they run offline.
+
+## Deployment
+
+**Render (API).** `render.yaml` describes a Python web service with root directory
+`backend`, build `pip install -r requirements.txt`, start
+`uvicorn app.main:app --host 0.0.0.0 --port $PORT`, and health check `/health`.
+Set `GROQ_API_KEY` (secret) and `ALLOWED_ORIGINS=https://prodintel-analyst.vercel.app`
+in the dashboard. Free instances sleep after 15 minutes; the first request after a
+sleep takes roughly 30-60 seconds while the service boots and re-seeds the corpus.
+
+**Vercel (dashboard).** Project root `frontend`, framework Vite, environment variable
+`VITE_API_BASE_URL=https://prodintel-analyst.onrender.com`. Pushing to `main` deploys
+both services.
+
+## Known limitations
+
+- **Durability on the free plan.** Render's free web service wipes its filesystem on
+  every spin-down, so uploaded documents do not survive a restart and the service
+  re-seeds the sample corpus on boot. The storage layer is a single SQLite file behind
+  one module: point `DATA_DIR` at a persistent disk (Render disks require a paid
+  instance) or swap the store for an external database, then set `DURABLE_STORAGE=1`.
+  `/api/health` reports the real mode, and the UI shows it.
+- **Retrieval is lexical, not embedding-based.** BM25 over SQLite FTS5 fused with
+  hashed term vectors. This is deliberate: an embedding model does not fit in a 512 MB
+  free instance. Paraphrase-heavy questions rely on the term-vector signal, which is
+  weaker than a real semantic index.
+- **Single instance.** SQLite in WAL mode serves one process; horizontal scaling needs
+  the external-database swap above.
+- **No authentication.** The deployment is a public demo. Add auth before putting
+  customer documents in it.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).

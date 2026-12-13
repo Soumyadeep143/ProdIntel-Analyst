@@ -47,3 +47,8 @@ backend/sample_kb.txt
 backend/sample_kb.json
 backend/generate_samples.py
 
+# Local knowledge base (created at runtime)
+backend/data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm

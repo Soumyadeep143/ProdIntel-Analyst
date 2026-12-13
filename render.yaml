@@ -1,10 +1,26 @@
 services:
   - type: web
     name: prodintel-backend
-    env: python
+    runtime: python
+    plan: free
+    region: ohio
     rootDir: backend
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeploy: true
     envVars:
       - key: GROQ_API_KEY
-        sync: false # Requires manual entry in Render Dashboard or .env setting
+        sync: false
+      - key: GROQ_MODEL
+        value: ""
+      - key: ALLOWED_ORIGINS
+        value: https://prodintel-analyst.vercel.app,http://localhost:5173
+      - key: DATA_DIR
+        value: /opt/render/project/src/backend/data
+      - key: DURABLE_STORAGE
+        value: "0"
+      - key: SEED_ON_STARTUP
+        value: "1"
+      - key: MAX_UPLOAD_MB
+        value: "10"
