@@ -545,6 +545,38 @@ def delete_saved_search(search_id: str):
     return {"deleted": search_id}
 
 
+class SavedEvidenceRequest(BaseModel):
+    document_id: str = Field(min_length=1, max_length=120)
+    quote: str = Field(min_length=1, max_length=2000)
+    document_title: Optional[str] = Field(default=None, max_length=300)
+    question: Optional[str] = Field(default=None, max_length=1000)
+
+
+@app.get("/api/saved-evidence", tags=["Saved evidence"], summary="List saved evidence")
+def list_saved_evidence():
+    return {"items": get_store().list_saved_evidence()}
+
+
+@app.post("/api/saved-evidence", tags=["Saved evidence"], summary="Pin a cited passage")
+def create_saved_evidence(payload: SavedEvidenceRequest):
+    store = get_store()
+    # A pinned passage has to point at a document the corpus actually holds.
+    if not store.get_document(payload.document_id):
+        raise HTTPException(status_code=404, detail="No such document.")
+    return store.create_saved_evidence(
+        payload.document_id, payload.quote.strip(),
+        (payload.document_title or "").strip() or None,
+        (payload.question or "").strip() or None,
+    )
+
+
+@app.delete("/api/saved-evidence/{evidence_id}", tags=["Saved evidence"], summary="Forget saved evidence")
+def delete_saved_evidence(evidence_id: str):
+    if not get_store().delete_saved_evidence(evidence_id):
+        raise HTTPException(status_code=404, detail="No such saved evidence.")
+    return {"deleted": evidence_id}
+
+
 @app.get("/api/collections", tags=["Collections"], summary="List document collections")
 def list_collections():
     return {"items": get_store().list_collections()}

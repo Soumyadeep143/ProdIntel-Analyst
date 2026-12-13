@@ -66,6 +66,16 @@ served markup to match the client's first render across the whole shell.
 - Ingest job history keeps failed rows from probe uploads made during the blocking fix. They are accurate and
   there is deliberately no delete endpoint for them.
 
+## Deliberate choices
+
+- **The Ask composer is sticky inside its card on a phone, not for the whole page.** Below 1024 px the composer
+  pins above the bottom nav while the conversation card is in view, and scrolls away when you go on to Evidence
+  and Saved searches. Sticking it for the whole page would change the layout of every view and would need its own
+  viewport round, so it is a decision, not an oversight. The two things that had to be right for even this much:
+  the card must not clip its child (`overflow: hidden` on the card made it the sticky scroll container, so
+  `bottom: 0` never engaged and the composer sat in flow under the nav), and the composer's own bottom padding
+  must include the nav height plus the safe-area inset.
+
 ## Blocked
 
 - Frontend deployment of `bda1473` onward. Git pushes reach GitHub but produce no Vercel deployment; the

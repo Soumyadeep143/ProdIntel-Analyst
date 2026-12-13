@@ -130,6 +130,15 @@ CREATE TABLE IF NOT EXISTS memories (
 );
 CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(session_id);
 
+CREATE TABLE IF NOT EXISTS saved_evidence (
+    id             text PRIMARY KEY,
+    document_id    text NOT NULL,
+    document_title text,
+    quote          text NOT NULL,
+    question       text,
+    created_at     text NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS collections (
     id          text PRIMARY KEY,
     name        text NOT NULL,
@@ -520,6 +529,33 @@ class PostgresStore:
     def delete_saved_search(self, search_id: str) -> bool:
         with self.conn() as c, c.cursor() as cur:
             cur.execute("DELETE FROM saved_searches WHERE id = %s RETURNING id", (search_id,))
+            return cur.fetchone() is not None
+
+    # ------------------------------------------------------- saved evidence
+    def create_saved_evidence(self, document_id: str, quote: str,
+                              document_title: Optional[str] = None,
+                              question: Optional[str] = None) -> dict:
+        evidence_id = f"ev-{uuid.uuid4().hex[:10]}"
+        stamp = utc_now()
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(
+                """INSERT INTO saved_evidence
+                   (id, document_id, document_title, quote, question, created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s)""",
+                (evidence_id, document_id, document_title, quote, question, stamp),
+            )
+        return {"id": evidence_id, "document_id": document_id,
+                "document_title": document_title, "quote": quote,
+                "question": question, "created_at": stamp}
+
+    def list_saved_evidence(self) -> list[dict]:
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute("SELECT * FROM saved_evidence ORDER BY created_at DESC")
+            return [dict(row) for row in cur.fetchall()]
+
+    def delete_saved_evidence(self, evidence_id: str) -> bool:
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute("DELETE FROM saved_evidence WHERE id = %s RETURNING id", (evidence_id,))
             return cur.fetchone() is not None
 
     # ----------------------------------------------------------- collections

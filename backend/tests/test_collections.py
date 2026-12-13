@@ -100,3 +100,33 @@ def test_saved_searches_round_trip(client):
     assert client.delete(f"/api/saved-searches/{search['id']}").status_code == 200
     assert not any(item["id"] == search["id"] for item in client.get("/api/saved-searches").json()["items"])
     assert client.delete(f"/api/saved-searches/{search['id']}").status_code == 404
+
+
+def test_saved_evidence_pins_a_passage_and_forgets_it(client):
+    created = client.post("/api/saved-evidence", json={
+        "document_id": "INT-03",
+        "document_title": "Interview 03",
+        "quote": "Billing and usage numbers disagree on the invoice preview.",
+        "question": "Where do billing and usage numbers disagree?",
+    })
+    assert created.status_code == 200, created.text
+    evidence = created.json()
+    assert evidence["id"].startswith("ev-")
+    assert evidence["document_id"] == "INT-03"
+
+    listed = client.get("/api/saved-evidence")
+    assert listed.status_code == 200
+    assert [item["id"] for item in listed.json()["items"]] == [evidence["id"]]
+
+    forgotten = client.delete(f"/api/saved-evidence/{evidence['id']}")
+    assert forgotten.status_code == 200
+    assert client.get("/api/saved-evidence").json()["items"] == []
+
+
+def test_saved_evidence_rejects_an_unknown_document(client):
+    response = client.post("/api/saved-evidence", json={
+        "document_id": "NO-SUCH-DOC",
+        "quote": "A passage from nowhere.",
+    })
+    assert response.status_code == 404
+    assert client.get("/api/saved-evidence").json()["items"] == []

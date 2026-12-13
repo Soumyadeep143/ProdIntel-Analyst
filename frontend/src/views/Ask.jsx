@@ -43,6 +43,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
   const [sourceType, setSourceType] = useState('')
   const [collections, setCollections] = useState([])
   const [saved, setSaved] = useState([])
+  const [pinned, setPinned] = useState([])
   const [scopeId, setScopeId] = useState('')
   const [selectedCitation, setSelectedCitation] = useState(null)
   const [sourceDetail, setSourceDetail] = useState(null)
@@ -110,6 +111,17 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
 
   useEffect(() => { loadSaved() }, [loadSaved])
 
+  const loadPinned = useCallback(async () => {
+    try {
+      const payload = await api.savedEvidence()
+      setPinned(payload.items || [])
+    } catch {
+      setPinned([])
+    }
+  }, [])
+
+  useEffect(() => { loadPinned() }, [loadPinned])
+
   useEffect(() => {
     let cancelled = false
     api.collections()
@@ -147,6 +159,37 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
       notify(err.message, 'error')
     }
   }, [loadSaved, notify])
+
+  const pinPassage = useCallback(async () => {
+    if (!selectedCitation) return
+    const quote = (selectedCitation.snippet || '').trim()
+    if (quote.length < 1) {
+      notify('This passage has no text to pin.', 'error')
+      return
+    }
+    const asked = [...messages].reverse().find((message) => message.role === 'user')
+    try {
+      await api.createSavedEvidence({
+        document_id: selectedCitation.id,
+        document_title: sourceDetail?.title || selectedCitation.title || null,
+        quote: quote.slice(0, 2000),
+        question: asked?.text || null,
+      })
+      await loadPinned()
+      notify('Passage pinned.')
+    } catch (err) {
+      notify(err.message, 'error')
+    }
+  }, [selectedCitation, sourceDetail, messages, loadPinned, notify])
+
+  const forgetPinned = useCallback(async (id) => {
+    try {
+      await api.deleteSavedEvidence(id)
+      await loadPinned()
+    } catch (err) {
+      notify(err.message, 'error')
+    }
+  }, [loadPinned, notify])
 
   const ask = useCallback(async (question) => {
     const text = (question ?? input).trim()
@@ -266,6 +309,9 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
             <span className="micro">Source preview</span>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => onOpenDocument(selectedCitation.id)}>
               <Icon name="external" size={12} /> Open
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={pinPassage} title="Keep this passage with the question it answered">
+              <Icon name="book" size={12} /> Pin passage
             </button>
           </div>
           {sourceLoading ? (
@@ -532,6 +578,36 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
               </div>
             ) : (
               <p className="muted">Nothing saved yet. Type a question and press Save search to keep it with its filters.</p>
+            )}
+          </div>
+        </Card>
+
+        <Card as="section">
+          <CardHeader
+            title="Saved evidence"
+            subtitle="Passages you kept, with the question they answered"
+            icon="quote"
+            actions={<button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={loadPinned} aria-label="Reload saved evidence"><Icon name="refresh" size={12} /></button>}
+          />
+          <div className="card-body">
+            {pinned.length ? (
+              <div className="stack" style={{ gap: 8 }}>
+                {pinned.map((item) => (
+                  <div className="stack" key={item.id} style={{ gap: 4 }}>
+                    <div className="row-wrap" style={{ alignItems: 'center', gap: 6 }}>
+                      <Badge mono tone="accent">{item.document_id}</Badge>
+                      <span className="tiny faint truncate" style={{ flex: 1 }}>{truncate(item.document_title || item.document_id, 34)}</span>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => forgetPinned(item.id)} aria-label={`Forget saved evidence ${item.id}`}>
+                        <Icon name="trash" size={12} />
+                      </button>
+                    </div>
+                    <span className="tiny" style={{ color: 'var(--text-2)', lineHeight: 1.45 }}>{truncate(item.quote, 160)}</span>
+                    {item.question ? <span className="tiny faint">for: {truncate(item.question, 70)}</span> : null}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="muted">Nothing pinned yet. Select a citation, then press Pin passage to keep it with the question it answered.</p>
             )}
           </div>
         </Card>
