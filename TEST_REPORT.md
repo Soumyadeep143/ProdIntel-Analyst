@@ -75,10 +75,32 @@ What is measured is the pair either side of it, which is not the same proof:
 
 `frontend/scripts/shell.mjs` renders the frame (brand, navigation, hero copy, metric cards, chart
 placeholder) with `renderToStaticMarkup`; `scripts/prerender.mjs` injects it into `dist/index.html` after
-`vite build`. No API calls at build time, no SSR runtime. Measured locally against `python -m http.server`
-(no compression, no CDN): LCP 4.8s, FCP 3.2s, TBT 170ms, performance 69, where the same build without the
-frame measured LCP 15.0s. LCP now tracks FCP, which is the structural change; the remaining gap is the
-JavaScript and font chain, not the artwork.
+`vite build`. No API calls at build time, no SSR runtime. Measured locally against `python -m http.server`, which serves no compression and sits behind no CDN:
+LCP 4.8s, FCP 3.2s, TBT 170ms, performance 69, against LCP 15.0s for the same build without the frame.
+
+**That local number is a floor, not a Vercel forecast.** It is a plain static server on this machine; the
+production score must be measured against the deployed build and is reported separately when it exists.
+What the comparison does establish is structural: LCP now tracks FCP instead of waiting on the artwork, and
+the remaining gap is the JavaScript and font chain rather than the image.
+
+## What the prerender swap looks like to a visitor
+
+The static frame is visible before the app hydrates, and it differs from the live app in exactly one way:
+the four metric cards and the hero metrics show "—" with "Loading…" beneath, and the question-volume chart
+is a flat placeholder block. Layout, copy, colour and typography are identical, and the frame reserves the
+same heights, so the page does not reflow around the values when they arrive. The fill-in is still visible,
+and it is what the measured **CLS of 0.081** is. A screenshot taken in that window will show dashes where
+the live app shows numbers; that is the prerender working, not a fault.
+
+The frame never invents a value. That is deliberate and is the portfolio standard for prerendered frames.
+
+## P0 items already covered by existing tests
+
+- **Duplicate document detection** (P0 item 3): `tests/test_ingest.py::test_upload_rejects_duplicate_content`
+  uploads the same bytes twice and asserts 409; the rejection message names the existing document id and
+  title. The success payload also carries `duplicate_of: null`, so a caller can tell the two paths apart.
+- **File validation and upload limits** (P0 item 2): extension allow-list, 10 MB cap (`MAX_UPLOAD_MB`),
+  empty/unreadable rejection, all enforced before indexing and reported with a specific reason.
 
 ## Gaps
 
