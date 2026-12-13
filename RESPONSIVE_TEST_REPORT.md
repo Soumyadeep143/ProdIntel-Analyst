@@ -11,6 +11,37 @@ QA_VIEWS=overview,ask,knowledge QA_SETTLE_MS=1000 \
 The harness records a full-page screenshot per view and viewport, the horizontal overflow in CSS pixels,
 touch targets under 32px, and every console or page error. It exits non-zero on overflow or console errors.
 
+## CLS fix, 14 Dec 00:50 IST — measured locally, not yet deployed
+
+Two changes, both in `bda1473`:
+
+1. **The Overview renders its real layout from the first paint.** The separate skeleton branch is gone; the
+   tree renders with `stats || EMPTY_STATS`, so a number that has not arrived shows an em dash and nothing is
+   added or removed when the data lands.
+2. **The prerendered frame is no longer served.** Measured, it bought nothing: without it LCP was 4.5 s
+   against 4.4 s with it, while it contributed 0.10 of layout shift when `createRoot` cleared the container.
+   The build script is now `vite build`; `scripts/shell.mjs` and `scripts/prerender.mjs` remain in the repo
+   unused, so the decision is reversible.
+
+Also fixed on the way: the slow-load notice was rendered in the document flow, so inserting it above the hero
+and removing it when data arrived moved everything down and back - 0.11 of measured shift. It is now fixed to
+the viewport corner and moves nothing.
+
+Lighthouse mobile, simulated throttling, local build served on the allowlisted origin against the production
+API, two clean runs:
+
+| | Deployed `6795c96` | Local `bda1473` |
+| --- | --- | --- |
+| CLS | 0.441 | 0.025 and 0.025 |
+| LCP | 3.3 s | 4.2 s and 4.3 s |
+| Performance | 52-57 | 79 and 81 |
+
+Shift probe after the change: one 0.0004 at 381 ms and one 0.025 at 3418 ms (the kpi row settling). The 0.75
+structural shift and the 0.10 frame-discard shift are gone.
+
+Not yet verified: the deploy was refused twice by the account-wide deployment cap (payment_required, remaining
+0), so this is a local measurement of a committed change, not a live one.
+
 ## CLS: what was tried late on 13 Dec, measured, and not shipped
 
 Deployed build `6795c96` measures CLS 0.441 on Lighthouse mobile. Three attempts, all measured locally on the
