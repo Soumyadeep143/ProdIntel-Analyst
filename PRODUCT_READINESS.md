@@ -108,5 +108,10 @@ Checked against the live deployment rather than assumed:
   `724dcba` built at 20:02:37Z tonight, after earlier refusals), so every real commit pushed is a free chance at
   one. Waiting on the account owner's build capacity, not on anything in the repository.
 
-**Operational lesson:** the deployment list is not a health check. The commit status on the pushed SHA is, because
-a refused build leaves no record in the deployment list at all.
+**Operational lessons:**
+1. The deployment list is not a health check. The commit status on the pushed SHA is, because a refused build
+   leaves no record in the deployment list at all.
+2. Read the statuses array, not the state field. GitHub reports `state: "pending"` for a commit that has no
+   statuses at all, so an empty array and a build in progress look identical if you only read `state`. Vercel
+   also posts for a push's head commit and not for the commits behind it, so a commit inside a push showing
+   `pending` with `statuses: []` means nobody reported on it, not that something is running.
