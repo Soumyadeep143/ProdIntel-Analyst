@@ -57,6 +57,7 @@ class Retriever:
         uploaded_only: bool = False,
         source_type: Optional[str] = None,
         session_id: Optional[str] = None,
+        allowed_document_ids: Optional[set[str]] = None,
     ) -> list[dict]:
         top_k = top_k or self.top_k
         terms = tokenize(question)
@@ -101,6 +102,11 @@ class Retriever:
             hit = payload[chunk_id]
             doc = documents.get(hit["doc_id"])
             if not doc or doc["id"] in seen:
+                continue
+            # Workspace scoping is enforced here, in the retrieval path, not in the
+            # interface: a document outside the requested collections can never reach
+            # an answer, however the question is phrased.
+            if allowed_document_ids is not None and doc["id"] not in allowed_document_ids:
                 continue
             if source_type and doc["source_type"] != source_type:
                 continue

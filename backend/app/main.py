@@ -84,6 +84,7 @@ class QueryRequest(BaseModel):
     top_k: Optional[int] = Field(default=None, ge=1, le=12)
     uploaded_only: bool = False
     source_type: Optional[str] = Field(default=None, max_length=64)
+    collection_ids: list[str] = Field(default_factory=list, max_length=20)
 
     @field_validator("question")
     @classmethod
@@ -509,6 +510,58 @@ def _index_upload(store, doc_id: str, document: dict, session_id: Optional[str],
                                 detail=f"{filename} ({len(document.get('body') or '')} characters)")
 
 
+# ----------------------------------------------------------------- collections
+class CollectionRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    description: Optional[str] = Field(default=None, max_length=400)
+    document_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+@app.get("/api/collections", tags=["Collections"], summary="List document collections")
+def list_collections():
+    return {"items": get_store().list_collections()}
+
+
+@app.post("/api/collections", tags=["Collections"], summary="Create a collection")
+def create_collection(payload: CollectionRequest):
+    store = get_store()
+    collection = store.create_collection(payload.name.strip(), (payload.description or "").strip() or None)
+    added = [doc_id for doc_id in payload.document_ids
+             if store.add_document_to_collection(collection["id"], doc_id)]
+    collection["document_count"] = len(added)
+    return collection
+
+
+@app.get("/api/collections/{collection_id}", tags=["Collections"], summary="Read one collection")
+def read_collection(collection_id: str):
+    collection = get_store().get_collection(collection_id)
+    if not collection:
+        raise HTTPException(status_code=404, detail="No such collection.")
+    return collection
+
+
+@app.delete("/api/collections/{collection_id}", tags=["Collections"], summary="Delete a collection")
+def delete_collection(collection_id: str):
+    if not get_store().delete_collection(collection_id):
+        raise HTTPException(status_code=404, detail="No such collection.")
+    return {"deleted": collection_id}
+
+
+@app.post("/api/collections/{collection_id}/documents/{document_id}", tags=["Collections"],
+          summary="Add a document to a collection")
+def add_to_collection(collection_id: str, document_id: str):
+    if not get_store().add_document_to_collection(collection_id, document_id):
+        raise HTTPException(status_code=404, detail="No such collection or document.")
+    return {"collection_id": collection_id, "document_id": document_id, "added": True}
+
+
+@app.delete("/api/collections/{collection_id}/documents/{document_id}", tags=["Collections"],
+            summary="Remove a document from a collection")
+def remove_from_collection(collection_id: str, document_id: str):
+    removed = get_store().remove_document_from_collection(collection_id, document_id)
+    return {"collection_id": collection_id, "document_id": document_id, "removed": removed}
+
+
 @app.post("/api/documents/upload", tags=["Documents"], summary="Upload and ingest one file")
 async def upload_document(
     file: UploadFile = File(...),
@@ -682,12 +735,18 @@ def query(request: QueryRequest):
     retriever = get_retriever()
     started = time.perf_counter()
 
+    # A collection-scoped question may only ever see the documents in those collections.
+    allowed_document_ids = None
+    if request.collection_ids:
+        allowed_document_ids = store.collection_document_ids(request.collection_ids)
+
     citations = retriever.search(
         request.question,
         top_k=request.top_k or settings.retrieval_top_k,
         uploaded_only=request.uploaded_only,
         source_type=request.source_type,
         session_id=request.session_id,
+        allowed_document_ids=allowed_document_ids,
     )
 
     if not citations:

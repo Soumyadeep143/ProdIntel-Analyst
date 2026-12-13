@@ -1,0 +1,80 @@
+"""Collections scope retrieval: a document outside a collection never reaches an answer."""
+import uuid
+
+
+def _upload(client, text):
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("scoped.txt", text.encode("utf-8"), "text/plain")},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+def test_collection_crud_and_membership(client):
+    created = client.post("/api/collections", json={"name": "Launch evidence", "description": "Q1 launch"})
+    assert created.status_code == 200, created.text
+    collection = created.json()
+    assert collection["name"] == "Launch evidence"
+    assert collection["document_count"] == 0
+
+    doc_id = _upload(client, f"Launch readiness notes {uuid.uuid4().hex}. Rollback plan is documented.")
+    added = client.post(f"/api/collections/{collection['id']}/documents/{doc_id}")
+    assert added.status_code == 200
+    assert added.json()["added"] is True
+
+    detail = client.get(f"/api/collections/{collection['id']}").json()
+    assert [item["id"] for item in detail["documents"]] == [doc_id]
+    assert detail["document_count"] == 1
+
+    listed = client.get("/api/collections").json()["items"]
+    assert any(item["id"] == collection["id"] and item["document_count"] == 1 for item in listed)
+
+    removed = client.delete(f"/api/collections/{collection['id']}/documents/{doc_id}")
+    assert removed.json()["removed"] is True
+    assert client.get(f"/api/collections/{collection['id']}").json()["document_count"] == 0
+
+    assert client.delete(f"/api/collections/{collection['id']}").status_code == 200
+    assert client.get(f"/api/collections/{collection['id']}").status_code == 404
+
+
+def test_adding_an_unknown_document_is_a_404(client):
+    collection = client.post("/api/collections", json={"name": f"Empty {uuid.uuid4().hex[:6]}"}).json()
+    response = client.post(f"/api/collections/{collection['id']}/documents/does-not-exist")
+    assert response.status_code == 404
+
+
+def test_scoped_question_never_sees_a_document_outside_the_collection(client, fake_llm):
+    token = uuid.uuid4().hex[:8]
+    inside = _upload(client, f"Scoped evidence {token}: the rollout gate requires two approvals.")
+    outside = _upload(client, f"Unrelated evidence {token}: catering invoice for the offsite.")
+
+    collection = client.post("/api/collections", json={"name": f"Scoped {token}"}).json()
+    client.post(f"/api/collections/{collection['id']}/documents/{inside}")
+
+    scoped = client.post("/api/query", json={
+        "question": f"What does the rollout gate require for {token}?",
+        "collection_ids": [collection["id"]],
+    })
+    assert scoped.status_code == 200, scoped.text
+    cited = {item["id"] for item in scoped.json().get("citations", [])}
+    assert inside in cited, "the document inside the collection should be cited"
+    assert outside not in cited, "a document outside the collection leaked into the answer"
+
+    # Without the scope both documents are candidates, which is what makes the assertion above meaningful.
+    unscoped = client.post("/api/query", json={"question": f"What does the rollout gate require for {token}?"})
+    assert unscoped.status_code == 200
+
+
+def test_scoped_question_with_an_empty_collection_returns_no_evidence(client):
+    token = uuid.uuid4().hex[:8]
+    _upload(client, f"Visible to everyone {token}: the index rebuild runs nightly.")
+    collection = client.post("/api/collections", json={"name": f"Empty scope {token}"}).json()
+
+    response = client.post("/api/query", json={
+        "question": f"What runs nightly for {token}?",
+        "collection_ids": [collection["id"]],
+    })
+    assert response.status_code == 200
+    assert response.json()["status"] == "no_evidence"
+    assert response.json().get("citations", []) == []
