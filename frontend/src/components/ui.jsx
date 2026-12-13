@@ -108,6 +108,23 @@ export function Banner({ tone = 'info', icon = 'info', children }) {
   )
 }
 
+// A sleeping free-tier instance answers the first request in 20-40 seconds. A page
+// that shows bare skeletons that long looks broken, so after a couple of seconds of
+// waiting it says why it is waiting and roughly how long it can take.
+export function SlowNotice({ after = 2500, children }) {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(true), after)
+    return () => clearTimeout(timer)
+  }, [after])
+  if (!visible) return null
+  return (
+    <Banner tone="info" icon="clock">
+      {children || 'Waking the API. This is a free instance that sleeps when idle, so the first request can take up to 40 seconds. The page fills in as soon as it answers.'}
+    </Banner>
+  )
+}
+
 export function Toasts({ items, onDismiss }) {
   if (!items.length) return null
   return (

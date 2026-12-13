@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api.js'
 import Icon from '../components/icons.jsx'
-import { Badge, Banner, Card, CardHeader, EmptyState, ErrorState, Kpi, Skeleton } from '../components/ui.jsx'
+import { Badge, Banner, Card, CardHeader, EmptyState, ErrorState, Kpi, Skeleton, SlowNotice } from '../components/ui.jsx'
 import { BarList, Donut, Sparkline, VolumeChart } from '../components/charts.jsx'
 import { PALETTE } from '../lib/palette.js'
 import KnowledgeMap from '../components/KnowledgeMap.jsx'
@@ -34,6 +34,7 @@ export default function Overview({ health, onNavigate, onOpenDocument, refreshSi
   if (loading && !stats) {
     return (
       <div className="stack" style={{ gap: 16 }} aria-busy="true">
+        <SlowNotice />
         <div className="card" style={{ height: 220 }}><div className="card-body"><Skeleton height={170} /></div></div>
         <div className="kpi-grid">
           {[0, 1, 2, 3].map((key) => (

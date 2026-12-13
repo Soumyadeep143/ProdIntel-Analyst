@@ -49,13 +49,37 @@ for (const viewport of VIEWPORTS) {
   for (const view of VIEWS) {
     const page = await context.newPage()
     const errors = []
+    const requests = []
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text().slice(0, 240)) })
     page.on('pageerror', (error) => errors.push(String(error).slice(0, 240)))
+    // A blocked or failed request is a failure even when the layout is perfect: a
+    // page whose data never arrives must never pass this audit. CORS rejections
+    // surface here as requestfailed, and a rejected API call as a 4xx/5xx.
+    page.on('requestfailed', (request) => {
+      requests.push({ url: request.url().slice(0, 160), error: String(request.failure()?.errorText || 'failed') })
+    })
+    page.on('response', (response) => {
+      if (response.status() >= 400) requests.push({ url: response.url().slice(0, 160), status: response.status() })
+    })
 
     await page.goto(`${BASE}/#/${view}`, { waitUntil: 'domcontentloaded', timeout: 90000 })
-    // Wait for the view to paint real content rather than a skeleton.
+    // Wait for the view to paint real content rather than a skeleton. A cold free
+    // instance can take 40s to answer, so the wait is generous, and failing to get
+    // there is recorded as a failure instead of being absorbed by a fixed delay.
     await page.waitForSelector('.page', { timeout: 60000 }).catch(() => {})
-    await page.waitForTimeout(Number(process.env.QA_SETTLE_MS || 2200))
+    const dataStarted = Date.now()
+    let dataLoaded = false
+    try {
+      await page.waitForFunction(() => {
+        const skeletons = document.querySelectorAll('[aria-busy="true"], .skeleton').length
+        const numbered = [...document.querySelectorAll('.kpi-value, .stat-value, .metric-value')]
+          .some((el) => /\d/.test(el.textContent || ''))
+        return skeletons === 0 || numbered
+      }, { timeout: Number(process.env.QA_DATA_TIMEOUT || 45000), polling: 250 })
+      dataLoaded = true
+    } catch { dataLoaded = false }
+    const dataWaitMs = Date.now() - dataStarted
+    await page.waitForTimeout(Number(process.env.QA_SETTLE_MS || 1200))
 
     const layout = await page.evaluate(() => {
       const doc = document.documentElement
@@ -77,7 +101,7 @@ for (const viewport of VIEWPORTS) {
 
     const file = `${OUT}/${view}-${viewport.label}.png`
     await page.screenshot({ path: file, fullPage: true })
-    report.push({ view, viewport: viewport.label, note: viewport.note, ...layout, errors, file })
+    report.push({ view, viewport: viewport.label, note: viewport.note, ...layout, errors, requests, dataLoaded, dataWaitMs, file })
     await page.close()
   }
   await context.close()
@@ -93,15 +117,19 @@ const rows = report.map((row) => [
   row.overflowX > 0 ? `FAIL (+${row.overflowX}px)` : 'ok',
   row.smallTargets > 0 ? `${row.smallTargets} small` : 'ok',
   row.errors.length ? `FAIL (${row.errors.length})` : 'ok',
+  row.requests.length ? `FAIL (${row.requests.length})` : 'ok',
+  row.dataLoaded ? `ok ${Math.round(row.dataWaitMs / 100) / 10}s` : 'FAIL (no data)',
 ])
-const width = [12, 10, 14, 10, 10]
-const header = ['view', 'viewport', 'horizontal overflow', 'touch targets', 'console']
+const width = [12, 10, 14, 10, 10, 12, 14]
+const header = ['view', 'viewport', 'horizontal overflow', 'touch targets', 'console', 'requests', 'data']
 const line = (cells) => cells.map((cell, index) => String(cell).padEnd(width[index])).join(' ')
 console.log(line(header))
 console.log(line(width.map((value) => '-'.repeat(value))))
 rows.forEach((cells) => console.log(line(cells)))
 
-const failures = report.filter((row) => row.overflowX > 0 || row.errors.length)
+const failures = report.filter(
+  (row) => row.overflowX > 0 || row.errors.length || row.requests.length || !row.dataLoaded,
+)
 if (failures.length) {
   console.error(`\n${failures.length} of ${report.length} checks failed`)
   process.exitCode = 1
