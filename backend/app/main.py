@@ -113,9 +113,18 @@ async def lifespan(app: FastAPI):
     # psycopg installed.
     from app.store_pg import build_store
 
+    booted_at = utc_now()
     store = build_store(settings)
     app.state.store = store
     logger.info("Storage backend: %s", getattr(store, "backend", "sqlite"))
+    # Jobs started before this process booted cannot still be running. Leaving them
+    # as 'running' is what put six phantom uploads in the live activity list.
+    try:
+        closed = store.close_orphaned_ingest_jobs(booted_at)
+        if closed:
+            logger.info("Closed %s ingest job(s) orphaned by the previous process", closed)
+    except Exception as exc:  # pragma: no cover - never block startup on housekeeping
+        logger.warning("Could not close orphaned ingest jobs: %s", exc)
     app.state.retriever = Retriever(store, settings.retrieval_top_k)
 
     counts = store.counts()
@@ -537,7 +546,7 @@ async def upload_document(
         )
 
     doc_id = f"upload-{ext}-{uuid.uuid4().hex[:8]}"
-    job_id = store.create_ingest_job(f"upload:{ext}")
+    job_id = store.create_ingest_job(f"upload:{ext}", document_id=doc_id)
     document = {
         "id": doc_id,
         "source_type": f"upload_{ext}",

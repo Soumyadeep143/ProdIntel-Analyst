@@ -192,6 +192,9 @@ class PostgresStore:
                 "ON CONFLICT (key) DO NOTHING",
                 (SCHEMA_VERSION,),
             )
+            # Additive: jobs gained a document link so a job can be closed with its
+            # document instead of running for ever in the activity list.
+            cur.execute("ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS document_id text")
 
     # ------------------------------------------------------------- documents
     def upsert_document(self, doc: dict, dataset: str, session_id: Optional[str] = None,
@@ -258,7 +261,10 @@ class PostgresStore:
     def delete_document(self, doc_id: str) -> bool:
         with self.conn() as c, c.cursor() as cur:
             cur.execute("DELETE FROM documents WHERE id = %s RETURNING id", (doc_id,))
-            return cur.fetchone() is not None
+            deleted = cur.fetchone() is not None
+        if deleted:
+            self.close_ingest_jobs_for_document(doc_id, "Document was deleted")
+        return deleted
 
     def set_document_status(self, doc_id: str, status: str) -> bool:
         """Move a document through the ingestion lifecycle.
@@ -461,15 +467,38 @@ class PostgresStore:
             return cur.rowcount
 
     # ------------------------------------------------------------------ jobs
-    def create_ingest_job(self, kind: str) -> str:
+    def create_ingest_job(self, kind: str, document_id: Optional[str] = None) -> str:
         job_id = f"ing-{uuid.uuid4().hex[:12]}"
         with self.conn() as c, c.cursor() as cur:
             cur.execute(
-                "INSERT INTO ingest_jobs (id, kind, status, started_at) "
-                "VALUES (%s, %s, 'running', %s)",
-                (job_id, kind, utc_now()),
+                "INSERT INTO ingest_jobs (id, kind, status, started_at, document_id) "
+                "VALUES (%s, %s, 'running', %s, %s)",
+                (job_id, kind, utc_now(), document_id),
             )
         return job_id
+
+    def close_ingest_jobs_for_document(self, document_id: str, reason: str) -> int:
+        """A job must not outlive its document: deleting one closes the run."""
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(
+                """UPDATE ingest_jobs SET status = 'failed', finished_at = %s,
+                          errors = %s::jsonb, detail = %s
+                   WHERE document_id = %s AND status = 'running'""",
+                (utc_now(), json.dumps([reason]), reason, document_id),
+            )
+            return cur.rowcount
+
+    def close_orphaned_ingest_jobs(self, started_before: str) -> int:
+        """Close runs left 'running' by an earlier process. Nothing in a fresh process
+        can be running a job that started before it booted."""
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(
+                """UPDATE ingest_jobs SET status = 'failed', finished_at = %s,
+                          errors = %s::jsonb, detail = 'Interrupted when the service restarted'
+                   WHERE status = 'running' AND started_at < %s""",
+                (utc_now(), json.dumps(['interrupted']), started_before),
+            )
+            return cur.rowcount
 
     def finish_ingest_job(self, job_id: str, documents: int, chunks: int, errors: list[str],
                           detail: Optional[str] = None, status: str = "completed") -> None:

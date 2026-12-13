@@ -262,6 +262,9 @@ class Store:
         are added with defaults, so every existing row reads as an indexed
         document at version 1.
         """
+        job_columns = {row["name"] for row in c.execute("PRAGMA table_info(ingest_jobs)").fetchall()}
+        if "document_id" not in job_columns:
+            c.execute("ALTER TABLE ingest_jobs ADD COLUMN document_id TEXT")
         columns = {row["name"] for row in c.execute("PRAGMA table_info(documents)").fetchall()}
         if "status" not in columns:
             c.execute("ALTER TABLE documents ADD COLUMN status TEXT NOT NULL DEFAULT 'indexed'")
@@ -357,6 +360,12 @@ class Store:
         return dict(row) if row else None
 
     def delete_document(self, doc_id: str) -> bool:
+        deleted = self._delete_document_rows(doc_id)
+        if deleted:
+            self.close_ingest_jobs_for_document(doc_id, "Document was deleted")
+        return deleted
+
+    def _delete_document_rows(self, doc_id: str) -> bool:
         with self.conn() as c:
             existing = c.execute("SELECT id FROM documents WHERE id = ?", (doc_id,)).fetchone()
             if not existing:
@@ -578,12 +587,13 @@ class Store:
             return cursor.rowcount
 
     # ------------------------------------------------------------------ jobs
-    def create_ingest_job(self, kind: str) -> str:
+    def create_ingest_job(self, kind: str, document_id: Optional[str] = None) -> str:
         job_id = f"ing-{uuid.uuid4().hex[:12]}"
         with self.conn() as c:
             c.execute(
-                "INSERT INTO ingest_jobs (id, kind, status, started_at) VALUES (?, ?, 'running', ?)",
-                (job_id, kind, utc_now()),
+                "INSERT INTO ingest_jobs (id, kind, status, started_at, document_id) "
+                "VALUES (?, ?, 'running', ?, ?)",
+                (job_id, kind, utc_now(), document_id),
             )
         return job_id
 
@@ -596,6 +606,27 @@ class Store:
                           chunks = ?, errors = ?, detail = ? WHERE id = ?""",
                 (status, utc_now(), documents, chunks, json.dumps(errors), detail, job_id),
             )
+
+    def close_ingest_jobs_for_document(self, document_id: str, reason: str) -> int:
+        """A job must not outlive its document: deleting one closes the run."""
+        with self.conn() as c:
+            cursor = c.execute(
+                """UPDATE ingest_jobs SET status = 'failed', finished_at = ?, errors = ?,
+                          detail = ? WHERE document_id = ? AND status = 'running'""",
+                (utc_now(), json.dumps([reason]), reason, document_id),
+            )
+        return cursor.rowcount
+
+    def close_orphaned_ingest_jobs(self, started_before: str) -> int:
+        """Close runs left 'running' by an earlier process."""
+        with self.conn() as c:
+            cursor = c.execute(
+                """UPDATE ingest_jobs SET status = 'failed', finished_at = ?, errors = ?,
+                          detail = 'Interrupted when the service restarted'
+                   WHERE status = 'running' AND started_at < ?""",
+                (utc_now(), json.dumps(['interrupted']), started_before),
+            )
+        return cursor.rowcount
 
     def list_ingest_jobs(self, limit: int = 10) -> list[dict]:
         with self.conn() as c:
