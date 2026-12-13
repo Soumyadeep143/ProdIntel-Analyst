@@ -268,6 +268,7 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
                     <th scope="col">Run</th>
                     <th scope="col">Kind</th>
                     <th scope="col">Status</th>
+                    <th scope="col">Errors</th>
                     <th scope="col" className="right">Documents</th>
                     <th scope="col" className="right">Chunks</th>
                     <th scope="col">Started</th>
@@ -279,6 +280,16 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
                       <td className="mono faint" data-label="Run">{job.id}</td>
                       <td data-label="Kind">{job.kind}</td>
                       <td data-label="Status"><Badge tone={job.status === 'completed' ? 'mint' : job.status === 'running' ? 'warn' : 'danger'}>{job.status}</Badge></td>
+                      <td data-label="Errors">
+                        {job.errors?.length ? (
+                          <details>
+                            <summary className="badge badge-danger" style={{ cursor: 'pointer' }}>{job.errors.length} error{job.errors.length === 1 ? '' : 's'}</summary>
+                            <ul className="tiny" style={{ margin: '6px 0 0 16px', color: 'var(--text-2)' }}>
+                              {job.errors.slice(0, 10).map((error, index) => <li key={index}>{error}</li>)}
+                            </ul>
+                          </details>
+                        ) : <span className="tiny faint">none</span>}
+                      </td>
                       <td data-label="Documents" className="right num">{job.documents}</td>
                       <td data-label="Chunks" className="right num">{job.chunks}</td>
                       <td data-label="Started" className="faint tiny">{relativeTime(job.started_at)}</td>
