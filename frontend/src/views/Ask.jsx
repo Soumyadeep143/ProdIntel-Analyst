@@ -161,13 +161,14 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
         source_type: sourceType || null,
         uploaded_only: uploadedOnly,
         collection_ids: scopeId ? [scopeId] : [],
+        since_days: sinceDays ? Number(sinceDays) : null,
       })
       await loadSaved()
       notify('Search saved.')
     } catch (err) {
       notify(err.message, 'error')
     }
-  }, [input, sourceType, uploadedOnly, scopeId, loadSaved, notify])
+  }, [input, sourceType, uploadedOnly, sinceDays, scopeId, loadSaved, notify])
 
   const forgetSaved = useCallback(async (id) => {
     try {
@@ -209,7 +210,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
     }
   }, [loadPinned, notify])
 
-  const ask = useCallback(async (question) => {
+  const ask = useCallback(async (question, overrides = {}) => {
     const text = (question ?? input).trim()
     if (!text || pending) return
     setInput('')
@@ -222,7 +223,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
         uploaded_only: uploadedOnly,
         source_type: sourceType || null,
         collection_ids: scopeId ? [scopeId] : [],
-        since_days: sinceDays ? Number(sinceDays) : null,
+        since_days: overrides.since_days ?? (sinceDays ? Number(sinceDays) : null),
         author: meta.startsWith('author:') ? meta.slice(7) : null,
         tag: meta.startsWith('tag:') ? meta.slice(4) : null,
       })
@@ -262,7 +263,11 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
     setScopeId(item.collection_ids?.[0] || '')
     setSourceType(item.source_type || '')
     setUploadedOnly(Boolean(item.uploaded_only))
-    ask(item.question)
+    // The window the search was saved with, so running it asks the question it was saved
+    // from rather than the same words with a wider net.
+    const days = item.since_days ? String(item.since_days) : ''
+    setSinceDays(days)
+    ask(item.question, { since_days: days ? Number(days) : null })
   }, [ask])
 
 

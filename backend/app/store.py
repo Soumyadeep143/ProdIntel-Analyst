@@ -287,6 +287,7 @@ class Store:
                 "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,)
             )
             self._migrate_lifecycle_columns(c)
+            self._migrate_saved_search_columns(c)
 
     # ------------------------------------------------------------- documents
     def _migrate_lifecycle_columns(self, c) -> None:
@@ -306,6 +307,17 @@ class Store:
             c.execute("ALTER TABLE documents ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
         if "updated_at" not in columns:
             c.execute("ALTER TABLE documents ADD COLUMN updated_at TEXT")
+
+    def _migrate_saved_search_columns(self, c) -> None:
+        """A saved search keeps the date window it was saved with.
+
+        Added after saved searches shipped, so existing databases get the column here.
+        A saved search that silently forgot its window would re-run wider than the
+        question it was saved from, which is the one thing a saved search must not do.
+        """
+        columns = {row["name"] for row in c.execute("PRAGMA table_info(saved_searches)").fetchall()}
+        if "since_days" not in columns:
+            c.execute("ALTER TABLE saved_searches ADD COLUMN since_days INTEGER")
 
     def set_document_status(self, doc_id: str, status: str) -> bool:
         """Move a document through the ingestion lifecycle.
@@ -626,20 +638,22 @@ class Store:
     # ------------------------------------------------------- saved searches
     def create_saved_search(self, name: str, question: str, source_type: Optional[str] = None,
                             uploaded_only: bool = False,
-                            collection_ids: Optional[list[str]] = None) -> dict:
+                            collection_ids: Optional[list[str]] = None,
+                            since_days: Optional[int] = None) -> dict:
         search_id = f"ss-{uuid.uuid4().hex[:10]}"
         stamp = utc_now()
         ids = collection_ids or []
         with self.conn() as c:
             c.execute(
                 """INSERT INTO saved_searches
-                   (id, name, question, source_type, uploaded_only, collection_ids, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                   (id, name, question, source_type, uploaded_only, collection_ids, since_days, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (search_id, name, question, source_type, 1 if uploaded_only else 0,
-                 json.dumps(ids), stamp),
+                 json.dumps(ids), since_days, stamp),
             )
         return {"id": search_id, "name": name, "question": question, "source_type": source_type,
-                "uploaded_only": bool(uploaded_only), "collection_ids": ids, "created_at": stamp}
+                "uploaded_only": bool(uploaded_only), "collection_ids": ids,
+                "since_days": since_days, "created_at": stamp}
 
     def list_saved_searches(self) -> list[dict]:
         with self.conn() as c:

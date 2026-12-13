@@ -197,3 +197,23 @@ def test_metadata_filters_are_enforced_in_retrieval(client):
     finally:
         for doc_id in ("META-A", "META-B"):
             store.delete_document(doc_id)
+
+
+def test_a_saved_search_keeps_its_date_window(client):
+    created = client.post("/api/saved-searches", json={
+        "name": "Recent billing disagreements",
+        "question": "Where do billing and usage numbers disagree?",
+        "since_days": 30,
+    })
+    assert created.status_code == 200, created.text
+    search_id = created.json()["id"]
+    assert created.json()["since_days"] == 30
+    try:
+        listed = client.get("/api/saved-searches").json()["items"]
+        kept = next(item for item in listed if item["id"] == search_id)
+        assert kept["since_days"] == 30
+        without = client.post("/api/saved-searches", json={"name": "No window", "question": "anything at all"})
+        assert without.json()["since_days"] is None
+        client.delete(f"/api/saved-searches/{without.json()['id']}")
+    finally:
+        client.delete(f"/api/saved-searches/{search_id}")

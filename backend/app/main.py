@@ -536,6 +536,7 @@ class SavedSearchRequest(BaseModel):
     source_type: Optional[str] = Field(default=None, max_length=64)
     uploaded_only: bool = False
     collection_ids: list[str] = Field(default_factory=list, max_length=20)
+    since_days: Optional[int] = Field(default=None, ge=1, le=3650)
 
 
 @app.get("/api/saved-searches", tags=["Saved searches"], summary="List saved searches")
@@ -547,7 +548,7 @@ def list_saved_searches():
 def create_saved_search(payload: SavedSearchRequest):
     return get_store().create_saved_search(
         payload.name.strip(), payload.question.strip(), payload.source_type,
-        payload.uploaded_only, payload.collection_ids,
+        payload.uploaded_only, payload.collection_ids, payload.since_days,
     )
 
 
