@@ -33,7 +33,7 @@ from app.evals import run_evaluation
 from app.llm import LLMError, llm
 from app.retrieval import Retriever, context_block
 from app.sample_data import SAMPLE_VERSION, sample_documents
-from app.store import Store, content_sha, utc_now
+from app.store import content_sha, utc_now
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("prodintel")
@@ -107,8 +107,14 @@ class MemoryIn(BaseModel):
 # ------------------------------------------------------------------ lifecycle
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    store = Store(settings.data_dir, settings.chunk_size, settings.chunk_overlap)
+    # DATABASE_URL selects Postgres + pgvector; otherwise local SQLite. The
+    # Postgres module is imported here so a SQLite-only deployment never needs
+    # psycopg installed.
+    from app.store_pg import build_store
+
+    store = build_store(settings)
     app.state.store = store
+    logger.info("Storage backend: %s", getattr(store, "backend", "sqlite"))
     app.state.retriever = Retriever(store, settings.retrieval_top_k)
 
     counts = store.counts()
@@ -167,7 +173,7 @@ app.add_middleware(
 )
 
 
-def get_store() -> Store:
+def get_store():
     return app.state.store
 
 

@@ -57,6 +57,9 @@ class Settings:
     # Set DURABLE_STORAGE=1 when data_dir lives on a mounted disk or network
     # volume. Reported by /api/health so the UI never claims more than it has.
     durable_storage: bool = field(default_factory=lambda: _env_bool("DURABLE_STORAGE", False))
+    # Postgres connection string. When set, the app stores everything there
+    # (with pgvector for the term vectors) instead of in local SQLite.
+    database_url: str = field(default_factory=lambda: os.environ.get("DATABASE_URL", "").strip())
     seed_on_startup: bool = field(default_factory=lambda: _env_bool("SEED_ON_STARTUP", True))
 
     # --- LLM ---------------------------------------------------------------
@@ -80,9 +83,38 @@ class Settings:
     def db_path(self) -> Path:
         return self.data_dir / "prodintel.sqlite3"
 
+    @property
+    def backend(self) -> str:
+        return "postgres" if self.database_url else "sqlite"
+
+    def _masked_database(self) -> str:
+        """Host and database only: never the password, never the user."""
+        url = self.database_url
+        try:
+            from urllib.parse import urlsplit
+            parts = urlsplit(url)
+            host = parts.hostname or ""
+            port = f":{parts.port}" if parts.port else ""
+            database = (parts.path or "").lstrip("/")
+            return f"{host}{port}/{database}"
+        except Exception:
+            return "configured"
+
     def storage_report(self) -> dict:
         """What the API is allowed to claim about durability."""
         on_render = bool(os.environ.get("RENDER"))
+        if self.database_url:
+            return {
+                "mode": "durable",
+                "backend": "postgres",
+                "path": self._masked_database(),
+                "db_path": self._masked_database(),
+                "durable": True,
+                "note": (
+                    "Documents, vectors and history live in Postgres (pgvector) and "
+                    "survive restarts and redeploys of this instance."
+                ),
+            }
         mode = "durable" if self.durable_storage else "ephemeral"
         if mode == "durable":
             note = "Data directory is on persistent storage and survives restarts."
@@ -99,6 +131,7 @@ class Settings:
             )
         return {
             "mode": mode,
+            "backend": "sqlite",
             "path": str(self.data_dir),
             "db_path": str(self.db_path),
             "durable": self.durable_storage,
