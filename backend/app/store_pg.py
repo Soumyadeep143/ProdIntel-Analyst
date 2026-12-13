@@ -190,7 +190,8 @@ class PostgresStore:
             )
 
     # ------------------------------------------------------------- documents
-    def upsert_document(self, doc: dict, dataset: str, session_id: Optional[str] = None) -> dict:
+    def upsert_document(self, doc: dict, dataset: str, session_id: Optional[str] = None,
+                        bump_version: bool = True) -> dict:
         doc_id = str(doc["id"]).strip()
         body = str(doc.get("body") or "")
         title = str(doc.get("title") or doc_id)

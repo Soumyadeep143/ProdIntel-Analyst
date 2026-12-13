@@ -67,3 +67,15 @@ custom properties in `src/styles/app.css`. Charts are inline SVG built from the 
 numbers, so an empty window renders an empty state rather than a placeholder shape.
 Every fetch surfaces loading skeletons, an error state with the API's message and
 error code, and a retry action.
+
+## Document lifecycle and versioning
+
+`documents.status` moves through `queued` (row created, chunks not written yet), `processing`, `indexed`
+and `failed`, plus `archived`, which removes a document from the default listing while keeping its row and
+chunks for audit. Uploads at or above `BACKGROUND_INGEST_KB` (default 256 KB) are queued and indexed by a
+background task so a large file does not hold the request open; smaller uploads are indexed inline.
+
+`documents.version` counts successful index completions, not row writes: a document is version 1 when it is
+first indexed, stays at 1 when a queued placeholder completes, and increments only when an already-indexed
+document is explicitly re-indexed through `POST /api/documents/{id}/reindex`. That rule exists so the number
+in the UI means "how many times has this evidence been re-indexed", not "how many rows have been written".

@@ -176,3 +176,28 @@ def test_archived_documents_leave_the_default_listing(client, store):
 
     store.set_document_status(doc_id, "indexed")
     assert client.get("/api/documents", params={"limit": 50}).json()["total"] == before
+
+
+def test_large_upload_is_queued_then_indexed_at_version_one(client, monkeypatch):
+    """Background ingestion: the row appears queued, then completes without bumping the version."""
+    from dataclasses import replace
+
+    import app.main as main
+
+    monkeypatch.setattr(main, "settings", replace(main.settings, background_ingest_kb=1))
+    text = "A long support ticket body about export limits. " * 60
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("big-doc.txt", text.encode("utf-8"), "text/plain")},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "queued"
+    assert body["version"] == 1
+    assert body["chunks"] == 0
+
+    # TestClient runs background tasks before returning, so the row must be complete.
+    document = client.get(f"/api/documents/{body['id']}").json()
+    assert document["status"] == "indexed"
+    assert int(document["version"]) == 1, "the first successful index completes version 1"
+    assert document["chunk_count"] >= 1

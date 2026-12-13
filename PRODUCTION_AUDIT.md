@@ -70,7 +70,7 @@ See `RESPONSIVE_TEST_REPORT.md`.
 | 5 | Deletion that removes chunks and embeddings, verified at the database | PASS | `test_delete_removes_chunks_from_the_database` asserts the chunk rows are gone and the counts drop, not just the list entry. |
 | 6 | Index consistency checks | PASS | `GET /api/index/consistency` compares declared chunk counts with the chunk table and lists documents with no chunks; `test_index_consistency_reports_a_missing_chunk_row`. |
 | 7 | Ingestion error reporting | PASS | Every run stores `status`, `errors[]` and `detail`; `/api/ingest/jobs` returns them and the knowledge-base log shows the error count expandable to the messages. |
-| 8 | Background ingestion for large documents | NOT STARTED | Uploads are indexed synchronously; a 10 MB file blocks the request. |
+| 8 | Background ingestion for large documents | PASS | Uploads at or above `BACKGROUND_INGEST_KB` (default 256 KB) create a `queued` row and index in a background task, so the request returns immediately; the response reports `status: queued` and the UI says so and refreshes. Version stays 1 because it counts successful index completions, per ARCHITECTURE.md. Test: `test_large_upload_is_queued_then_indexed_at_version_one`. |
 
 Every answer stays traceable to retrieved evidence, and the API still returns the retrieved
 documents with a model failure rather than inventing an answer (`test_query_reports_llm_failure_with_evidence`).

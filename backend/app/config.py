@@ -85,6 +85,9 @@ class Settings:
     api_key: str = field(default_factory=lambda: os.environ.get("API_KEY", "").strip())
     chunk_size: int = field(default_factory=lambda: _env_int("CHUNK_SIZE", 900))
     chunk_overlap: int = field(default_factory=lambda: _env_int("CHUNK_OVERLAP", 150))
+    # Uploads at or above this size are indexed in the background and reported as
+    # queued, so a large file does not hold the request open.
+    background_ingest_kb: int = field(default_factory=lambda: _env_int("BACKGROUND_INGEST_KB", 256))
 
     @property
     def db_path(self) -> Path:

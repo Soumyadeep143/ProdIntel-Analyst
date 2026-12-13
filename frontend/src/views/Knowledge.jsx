@@ -69,10 +69,18 @@ export default function Knowledge({ sourceTypes, notify, onOpenDocument, refresh
       setUploads((prev) => [entry, ...prev])
       try {
         const result = await api.upload(file, {})
+        const queued = result.status === 'queued'
         setUploads((prev) => prev.map((item) => item.id === entry.id
-          ? { ...item, state: 'ok', message: `${result.chunks} chunk${result.chunks === 1 ? '' : 's'} indexed` }
+          ? {
+            ...item,
+            state: 'ok',
+            message: queued ? 'queued for indexing in the background' : `${result.chunks} chunk${result.chunks === 1 ? '' : 's'} indexed`,
+          }
           : item))
-        notify(`${file.name} indexed (${result.chunks} chunks).`)
+        notify(queued
+          ? `${file.name} is large, so it is indexing in the background.`
+          : `${file.name} indexed (${result.chunks} chunks).`)
+        if (queued) setTimeout(() => load(), 3000)
       } catch (err) {
         setUploads((prev) => prev.map((item) => item.id === entry.id
           ? { ...item, state: 'error', message: err.message }

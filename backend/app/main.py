@@ -464,6 +464,16 @@ def _extract_text(filename: str, content: bytes) -> tuple[str, str]:
     raise HTTPException(status_code=415, detail=f"Unsupported file type '.{ext}'.")
 
 
+def _index_upload(store, doc_id: str, document: dict, session_id: Optional[str]) -> None:
+    """Index a queued upload. Runs after the response has been sent."""
+    store.set_document_status(doc_id, "processing")
+    try:
+        store.upsert_document(document, dataset="upload", session_id=session_id, bump_version=False)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("background indexing failed for %s: %s", doc_id, exc)
+        store.set_document_status(doc_id, "failed")
+
+
 @app.post("/api/documents/upload", tags=["Documents"], summary="Upload and ingest one file")
 async def upload_document(
     background_tasks: BackgroundTasks,
@@ -513,6 +523,29 @@ async def upload_document(
         "tags": ["uploaded", ext],
         "related_ids": [],
     }
+    queued = len(content) >= settings.background_ingest_kb * 1024
+    if queued:
+        # Create the row in the queued state so the document is visible with its
+        # metadata while its chunks are still being written. The version stays 1:
+        # it counts successful index completions, not row writes.
+        store.upsert_document({**document, "body": ""}, dataset="upload",
+                              session_id=session_id, bump_version=False)
+        store.set_document_status(doc_id, "queued")
+        background_tasks.add_task(_index_upload, store, doc_id, document, session_id)
+        return {
+            "id": doc_id,
+            "title": document["title"],
+            "source_type": document["source_type"],
+            "characters": len(text),
+            "chunks": 0,
+            "bytes": len(content),
+            "status": "queued",
+            "version": 1,
+            "duplicate_of": None,
+            "elapsed_ms": round((time.perf_counter() - started) * 1000),
+            "preview": text[:280],
+        }
+
     store.set_document_status(doc_id, "processing")
     try:
         result = store.upsert_document(document, dataset="upload", session_id=session_id)

@@ -282,7 +282,8 @@ class Store:
             )
         return cursor.rowcount > 0
 
-    def upsert_document(self, doc: dict, dataset: str, session_id: Optional[str] = None) -> dict:
+    def upsert_document(self, doc: dict, dataset: str, session_id: Optional[str] = None,
+                        bump_version: bool = True) -> dict:
         doc_id = str(doc["id"]).strip()
         body = str(doc.get("body") or "")
         chunks = chunk_text(body, self.chunk_size, self.chunk_overlap)
@@ -302,7 +303,8 @@ class Store:
                     session_id=excluded.session_id, content_sha=excluded.content_sha,
                     char_count=excluded.char_count, chunk_count=excluded.chunk_count,
                     ingested_at=excluded.ingested_at, status='indexed',
-                    version=documents.version + 1, updated_at=excluded.updated_at
+                    version=CASE WHEN ? THEN documents.version + 1 ELSE documents.version END,
+                    updated_at=excluded.updated_at
                 """,
                 (
                     doc_id,
@@ -320,6 +322,7 @@ class Store:
                     len(chunks),
                     utc_now(),
                     utc_now(),
+                    1 if bump_version else 0,
                 ),
             )
             title = str(doc.get("title") or doc_id)
