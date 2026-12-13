@@ -68,3 +68,25 @@ def test_sample_reseed_is_idempotent(client):
     assert first["documents"] == second["documents"]
     jobs = client.get("/api/ingest/jobs").json()["items"]
     assert jobs and jobs[0]["status"] == "completed"
+
+def test_delete_removes_chunks_from_the_database(client, store):
+    """Deletion must remove the document and every chunk row behind it."""
+    listing = client.get("/api/documents", params={"dataset": "sample", "limit": 1}).json()
+    doc_id = listing["items"][0]["id"]
+    detail = client.get(f"/api/documents/{doc_id}").json()
+    declared_chunks = detail["chunk_count"]
+
+    before = store.counts()
+    assert client.delete(f"/api/documents/{doc_id}").status_code in (200, 204)
+    after = store.counts()
+
+    assert store.get_document(doc_id) is None
+    assert after["documents"] == before["documents"] - 1
+    assert after["chunks"] == before["chunks"] - declared_chunks
+    with store.conn() as conn:
+        rows = conn.execute("SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ?", (doc_id,)).fetchone()
+    assert rows["n"] == 0
+
+    # Restore the shared corpus so later tests see the same workspace.
+    client.post("/api/ingest", json={"mode": "sample"})
+    assert store.counts()["documents"] == before["documents"]

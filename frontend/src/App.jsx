@@ -107,6 +107,10 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    // The API runs on a free instance that sleeps when idle, and a cold start can
+    // take a minute. Ping it as soon as the app mounts so the wake-up overlaps with
+    // the visitor reading the page rather than landing on their first question.
+    api.warmup().catch(() => {})
     loadHealth()
     loadSourceTypes()
     const timer = setInterval(loadHealth, 30000)
