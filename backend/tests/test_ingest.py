@@ -1,3 +1,4 @@
+import uuid
 import io
 
 
@@ -219,3 +220,30 @@ def test_archive_and_restore_through_the_api(client):
     assert doc_id in [item["id"] for item in client.get("/api/documents", params={"limit": 50}).json()["items"]]
 
     assert client.post("/api/documents/not-a-doc/archive").status_code == 404
+
+
+def test_background_ingest_closes_its_job(client, monkeypatch):
+    """A background ingest must finish its job row: a job left 'running' for ever shows
+    up in the activity list as an upload that never completed."""
+    from dataclasses import replace
+
+    import app.main as main
+
+    monkeypatch.setattr(main, "settings", replace(main.settings, background_ingest_kb=1))
+    # Unique body: the suite shares one database, and duplicate content is a 409.
+    text = f"A long support ticket body about export limits {uuid.uuid4().hex}. " * 60
+    response = client.post(
+        "/api/documents/upload",
+        files={"file": ("big-doc.txt", text.encode("utf-8"), "text/plain")},
+    )
+    assert response.status_code == 200
+    assert main.ingest_queue.wait_idle(30), "background ingestion did not finish"
+
+    jobs = client.get("/api/ingest/jobs", params={"limit": 50}).json()
+    items = jobs["items"] if isinstance(jobs, dict) else jobs
+    mine = [job for job in items if "big-doc.txt" in str(job.get("detail") or "")]
+    assert mine, "no ingest job recorded the uploaded file"
+    for job in mine:
+        assert job["status"] == "completed", f"job left as {job['status']}"
+        assert int(job["chunks"]) >= 1
+        assert job.get("finished_at"), "the job has no finished_at"

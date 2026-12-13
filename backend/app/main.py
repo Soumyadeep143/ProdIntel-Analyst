@@ -481,14 +481,23 @@ def _extract_text(filename: str, content: bytes) -> tuple[str, str]:
     raise HTTPException(status_code=415, detail=f"Unsupported file type '.{ext}'.")
 
 
-def _index_upload(store, doc_id: str, document: dict, session_id: Optional[str]) -> None:
+def _index_upload(store, doc_id: str, document: dict, session_id: Optional[str],
+                  job_id: Optional[str] = None, filename: str = "") -> None:
     """Index a queued upload. Runs after the response has been sent."""
     store.set_document_status(doc_id, "processing")
     try:
-        store.upsert_document(document, dataset="upload", session_id=session_id, bump_version=False)
+        result = store.upsert_document(document, dataset="upload", session_id=session_id, bump_version=False)
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("background indexing failed for %s: %s", doc_id, exc)
         store.set_document_status(doc_id, "failed")
+        # A job that never closes leaves a "running" row in the activity list for ever,
+        # which is what the first background-ingestion builds did.
+        if job_id:
+            store.finish_ingest_job(job_id, 0, 0, [str(exc)], detail=f"{filename} failed", status="failed")
+        return
+    if job_id:
+        store.finish_ingest_job(job_id, 1, result.get("chunks", 0), [],
+                                detail=f"{filename} ({len(document.get('body') or '')} characters)")
 
 
 @app.post("/api/documents/upload", tags=["Documents"], summary="Upload and ingest one file")
@@ -555,7 +564,9 @@ async def upload_document(
         store.set_document_status(doc_id, "queued")
         # One dedicated worker, one document at a time: the upload returns as soon as
         # the row exists, and the request threads stay free while it indexes.
-        ingest_queue.submit(lambda: _index_upload(store, doc_id, document, session_id))
+        ingest_queue.submit(
+            lambda: _index_upload(store, doc_id, document, session_id, job_id, file.filename)
+        )
         return {
             "id": doc_id,
             "title": document["title"],
