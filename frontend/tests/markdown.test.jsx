@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import React from 'react'
 import Markdown from '../src/lib/markdown.jsx'
 
 const render = (text) => renderToStaticMarkup(<Markdown text={text} />)

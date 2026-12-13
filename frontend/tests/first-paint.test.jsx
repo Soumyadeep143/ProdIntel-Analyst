@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import React from 'react'
 import { Kpi } from '../src/components/ui.jsx'
 
 // A counter that animates from zero on first paint manufactures false evidence:
