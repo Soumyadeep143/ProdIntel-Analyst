@@ -185,3 +185,48 @@ both services.
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## Dashboard UI
+
+The dashboard is a hand-built React 19 + Vite application with no UI framework and no CSS
+framework: a token-driven design system, route-level code splitting, and motion that respects
+`prefers-reduced-motion`.
+
+**Visual identity.** Deep navy ink surfaces, cobalt as the signal colour, amber for evidence
+highlights, Inter for UI text, Instrument Serif for the display headline and JetBrains Mono for
+document ids and metrics. Tokens live at the top of `frontend/src/styles/base.css`; nothing in the
+views hard-codes a colour.
+
+**Responsive behaviour.** Mobile-first CSS with breakpoints at 560, 768, 1024, 1440 and 1800px.
+
+| Width | Navigation | Layout |
+| --- | --- | --- |
+| < 560px | app bar + 5-item bottom navigation | single column, tables become labelled cards |
+| 560–1023px | app bar + bottom navigation | two-column grids, KPI row of four |
+| 1024–1439px | persistent left rail + top bar | two-pane Ask view, side sheet for documents |
+| ≥ 1440px | rail + top bar | wide hero with inline metrics, 1720px content cap |
+
+**Accessibility.** Skip link, semantic landmarks, `aria-current` on navigation, focus trap and
+focus restore in every sheet, `aria-live` toasts, labelled form controls, visible focus rings,
+AA-contrast text, and a global reduced-motion branch that disables animation and smooth scrolling.
+
+**Performance.** Views are lazy-loaded (`React.lazy`) so the first paint only ships the shell,
+the hero image is preloaded with a `srcset`, the API origin is preconnected, fonts use
+`display=swap`, and charts are inline SVG with no charting library.
+
+**Quality assurance.** `frontend/qa/viewport-audit.mjs` drives Playwright over the eight required
+viewports (360×800, 390×844, 430×932, 768×1024, 1024×768, 1366×768, 1440×900, 1920×1080) for every
+view, saves a full-page screenshot, and fails the run on horizontal overflow, console errors or
+undersized touch targets.
+
+```bash
+cd frontend
+npm install
+npm test                 # 14 vitest tests: formatters, markdown renderer, API client
+npm run build
+npm run preview &        # http://localhost:4173
+npm i -D playwright && npx playwright install chromium
+node qa/viewport-audit.mjs http://localhost:4173 qa/screenshots
+```
