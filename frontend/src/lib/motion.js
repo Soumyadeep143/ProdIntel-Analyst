@@ -49,10 +49,13 @@ export function useReveal({ threshold = 0.15, once = true } = {}) {
   return ref
 }
 
-// Counts a number up to its value once, for real metrics only.
+// Counts a number up to its value, but never away from it on first paint: the
+// first render shows the real value, and the animation only runs when the number
+// changes afterwards. A screenshot taken at any moment therefore shows the truth.
 export function useCountUp(value, { duration = 900, decimals = 0 } = {}) {
-  const [display, setDisplay] = useState(() => (prefersReducedMotion() ? value : 0))
-  const from = useRef(0)
+  const [display, setDisplay] = useState(value)
+  const previous = useRef(typeof value === 'number' ? value : 0)
+  const mounted = useRef(false)
 
   useEffect(() => {
     const target = Number(value)
@@ -60,12 +63,20 @@ export function useCountUp(value, { duration = 900, decimals = 0 } = {}) {
       setDisplay(value)
       return undefined
     }
-    if (prefersReducedMotion()) {
-      setDisplay(target)
+    if (!mounted.current) {
+      mounted.current = true
+      previous.current = target
+      setDisplay(value)
       return undefined
     }
+    if (prefersReducedMotion() || target === previous.current) {
+      setDisplay(value)
+      previous.current = target
+      return undefined
+    }
+    const origin = previous.current
+    previous.current = target
     const start = performance.now()
-    const origin = from.current
     let frame = 0
     const tick = (now) => {
       const progress = Math.min(1, (now - start) / duration)
@@ -73,7 +84,6 @@ export function useCountUp(value, { duration = 900, decimals = 0 } = {}) {
       const next = origin + (target - origin) * eased
       setDisplay(decimals ? Number(next.toFixed(decimals)) : Math.round(next))
       if (progress < 1) frame = requestAnimationFrame(tick)
-      else from.current = target
     }
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)

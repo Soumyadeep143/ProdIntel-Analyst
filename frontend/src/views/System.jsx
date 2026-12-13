@@ -159,6 +159,9 @@ export default function System({ health, refreshHealth, notify }) {
                 ['File types', info.limits.allowed_extensions.join(', ')],
                 ['Batch limit', `${info.limits.max_batch_documents} documents`],
                 ['Sample corpus', info.sample_version],
+                ['Rate limit', `${info.limits.requests_per_minute_per_ip} requests/min per IP`],
+                ['Model calls', `${info.limits.model_calls_per_minute_per_ip} per minute per IP`],
+                ['API key', info.limits.api_key_required ? `required on model endpoints (${info.limits.api_key_header})` : 'not required (public demo)'],
               ]} />
             ) : <Skeleton height={100} />}
           </div>

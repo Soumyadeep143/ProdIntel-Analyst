@@ -24,3 +24,9 @@ services:
         value: "1"
       - key: MAX_UPLOAD_MB
         value: "10"
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "120"
+      - key: EXPENSIVE_RATE_LIMIT_PER_MINUTE
+        value: "12"
+      - key: API_KEY
+        sync: false

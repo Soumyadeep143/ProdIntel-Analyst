@@ -48,6 +48,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
   const [history, setHistory] = useState([])
   const [historyError, setHistoryError] = useState(null)
   const [evidenceOpen, setEvidenceOpen] = useState(false)
+  const [waitSeconds, setWaitSeconds] = useState(0)
   const endRef = useRef(null)
   const textareaRef = useRef(null)
   const isDesktop = useIsDesktop()
@@ -63,6 +64,19 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
   }, [sessionId])
 
   useEffect(() => { loadHistory() }, [loadHistory])
+
+  // Honest wait reporting: the API runs on a free instance that sleeps when idle,
+  // so the first answer can take a minute. Show the elapsed time rather than a
+  // spinner that pretends nothing unusual is happening.
+  useEffect(() => {
+    if (!pending) {
+      setWaitSeconds(0)
+      return undefined
+    }
+    const started = Date.now()
+    const timer = setInterval(() => setWaitSeconds(Math.round((Date.now() - started) / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [pending])
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: 'end', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
@@ -337,11 +351,20 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
 
           {pending ? (
             <div className="msg" aria-busy="true">
-              <div className="msg-head"><Spinner size={12} /><span>Retrieving evidence, then writing the answer</span></div>
+              <div className="msg-head">
+                <Spinner size={12} />
+                <span>Retrieving evidence, then writing the answer{waitSeconds ? ` · ${waitSeconds}s` : ''}</span>
+              </div>
               <div className="msg-body stack" style={{ gap: 8 }}>
                 <Skeleton width="92%" />
                 <Skeleton width="78%" />
                 <Skeleton width="64%" />
+                {waitSeconds >= 6 ? (
+                  <p className="tiny faint" style={{ marginTop: 4 }}>
+                    Still waiting. The API runs on a free instance that sleeps when idle, so the first answer after a
+                    quiet spell can take up to a minute while it wakes. Later answers come back in a few seconds.
+                  </p>
+                ) : null}
               </div>
             </div>
           ) : null}

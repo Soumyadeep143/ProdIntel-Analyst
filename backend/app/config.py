@@ -76,6 +76,13 @@ class Settings:
     max_upload_mb: int = field(default_factory=lambda: _env_int("MAX_UPLOAD_MB", 10))
     retrieval_top_k: int = field(default_factory=lambda: _env_int("RETRIEVAL_TOP_K", 6))
     max_batch_documents: int = field(default_factory=lambda: _env_int("MAX_BATCH_DOCUMENTS", 500))
+    # Public-API guards. 0 disables the window entirely (used by the tests).
+    rate_limit_per_minute: int = field(default_factory=lambda: _env_int("RATE_LIMIT_PER_MINUTE", 120))
+    expensive_rate_limit_per_minute: int = field(
+        default_factory=lambda: _env_int("EXPENSIVE_RATE_LIMIT_PER_MINUTE", 12)
+    )
+    # When set, the model-calling and index-writing endpoints require this key.
+    api_key: str = field(default_factory=lambda: os.environ.get("API_KEY", "").strip())
     chunk_size: int = field(default_factory=lambda: _env_int("CHUNK_SIZE", 900))
     chunk_overlap: int = field(default_factory=lambda: _env_int("CHUNK_OVERLAP", 150))
 

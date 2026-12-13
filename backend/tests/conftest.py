@@ -8,6 +8,10 @@ os.environ["DATA_DIR"] = TEST_DATA_DIR
 os.environ["SEED_ON_STARTUP"] = "1"
 os.environ.setdefault("GROQ_API_KEY", "test-key-not-used")
 os.environ["GROQ_MODEL"] = ""
+# The request limiter has its own tests in test_limits.py. Here the windows are
+# switched off so a suite that posts many questions is not throttled.
+os.environ["RATE_LIMIT_PER_MINUTE"] = "0"
+os.environ["EXPENSIVE_RATE_LIMIT_PER_MINUTE"] = "0"
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 

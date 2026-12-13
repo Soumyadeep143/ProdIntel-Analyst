@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field, field_validator
 from app import __version__
 from app.agents import run_research
 from app.config import settings
+from app.limits import RequestLimitsMiddleware, describe_limits
 from app.evals import run_evaluation
 from app.llm import LLMError, llm
 from app.retrieval import Retriever, context_block
@@ -172,6 +173,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Per-IP request windows plus an optional key in front of the model-calling
+# endpoints. Both are configured from the environment; 0 turns a window off.
+app.add_middleware(
+    RequestLimitsMiddleware,
+    general_limit=settings.rate_limit_per_minute,
+    expensive_limit=settings.expensive_rate_limit_per_minute,
+    api_key=settings.api_key,
+)
+
 
 def get_store():
     return app.state.store
@@ -278,6 +288,11 @@ def system_info():
             "max_upload_mb": settings.max_upload_mb,
             "max_batch_documents": settings.max_batch_documents,
             "allowed_extensions": sorted(ALLOWED_EXTENSIONS),
+            **describe_limits(
+                settings.rate_limit_per_minute,
+                settings.expensive_rate_limit_per_minute,
+                bool(settings.api_key),
+            ),
         },
         "sample_version": SAMPLE_VERSION,
     }
