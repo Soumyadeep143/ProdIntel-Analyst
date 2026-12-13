@@ -27,18 +27,24 @@ VECTOR_WEIGHT = 0.35
 VECTOR_ONLY_FLOOR = 0.30
 
 
-def _within_days(stamp: Optional[str], days: int) -> bool:
-    """True when a document's created_at is inside the last `days` days. An unparseable
-    stamp is kept rather than silently dropped: the filter narrows evidence, it does not
-    decide that a document does not exist."""
+def _parse_stamp(stamp: Optional[str]) -> Optional[datetime]:
     if not stamp:
-        return True
+        return None
     try:
-        created = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
     except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _within_days(stamp: Optional[str], days: int) -> bool:
+    """True when a document's created_at is inside the last `days` days. A document with no
+    usable stamp is kept and flagged by the caller instead of dropped: hiding evidence is
+    worse than showing it, and flagging it stops the filter from making a promise it did not
+    keep."""
+    created = _parse_stamp(stamp)
+    if created is None:
         return True
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=timezone.utc)
     return created >= datetime.now(timezone.utc) - timedelta(days=days)
 
 
@@ -136,7 +142,11 @@ class Retriever:
             if since_days is not None and not _within_days(doc.get("created_at"), since_days):
                 continue
             seen.add(doc["id"])
+            # A windowed question that still returns an undated document has to say so, or the
+            # reader believes the window applied to everything on the page.
+            undated = since_days is not None and _parse_stamp(doc.get("created_at")) is None
             results.append({
+                "undated": undated,
                 "id": doc["id"],
                 "title": doc["title"],
                 "source_type": doc["source_type"],

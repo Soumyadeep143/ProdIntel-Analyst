@@ -307,6 +307,11 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
                 <Badge mono tone="accent">{citation.id}</Badge>
                 <Badge tone="info">{sourceLabel(citation.source_type)}</Badge>
                 {citation.chunk_index !== undefined ? <span className="tiny faint">passage {citation.chunk_index + 1}</span> : null}
+                {citation.undated ? (
+                  <span className="tiny" style={{ color: 'var(--c-warn, #f5b83d)' }} title="This document has no usable date, so the date filter did not apply to it">
+                    undated
+                  </span>
+                ) : null}
               </span>
               <span className="tiny" style={{ color: 'var(--text)', fontWeight: 550 }}>{truncate(citation.title, 80)}</span>
               {citation.matched_terms?.length ? (

@@ -145,13 +145,26 @@ def test_a_date_filter_keeps_only_recent_documents(client):
         c.execute("UPDATE documents SET created_at = ? WHERE id = ?",
                   ((datetime.now(timezone.utc) - timedelta(days=365)).isoformat(), old["id"]))
 
+    store.upsert_document({"id": "DATE-NONE", "title": "Undated note", "source_type": "interview",
+                           "body": "billing usage disagreement with no date"}, dataset="sample")
+    with store.conn() as c:
+        c.execute("UPDATE documents SET created_at = NULL WHERE id = ?", ("DATE-NONE",))
     try:
         recent = client.post("/api/query", json={"question": "billing usage disagreement", "since_days": 7})
         # Without a model key the answer step fails, but the citations are still returned,
         # and the citation list is what this test is about.
-        ids = [citation["id"] for citation in recent.json().get("citations", [])]
-        assert "DATE-NEW" in ids
-        assert old["id"] not in ids
+        citations = {citation["id"]: citation for citation in recent.json().get("citations", [])}
+        assert "DATE-NEW" in citations
+        assert old["id"] not in citations
+        # An undated document is kept, because hiding evidence is worse than showing it,
+        # and it is flagged so the reader knows the window did not apply to it.
+        assert "DATE-NONE" in citations
+        assert citations["DATE-NONE"]["undated"] is True
+        assert citations["DATE-NEW"]["undated"] is False
+
+        unwindowed = client.post("/api/query", json={"question": "billing usage disagreement"})
+        unfiltered = {citation["id"]: citation for citation in unwindowed.json().get("citations", [])}
+        assert all(citation["undated"] is False for citation in unfiltered.values())
     finally:
-        for doc_id in ("DATE-OLD", "DATE-NEW"):
+        for doc_id in ("DATE-OLD", "DATE-NEW", "DATE-NONE"):
             store.delete_document(doc_id)
