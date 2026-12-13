@@ -41,6 +41,8 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
   const [pending, setPending] = useState(false)
   const [uploadedOnly, setUploadedOnly] = useState(false)
   const [sourceType, setSourceType] = useState('')
+  const [collections, setCollections] = useState([])
+  const [scopeId, setScopeId] = useState('')
   const [selectedCitation, setSelectedCitation] = useState(null)
   const [sourceDetail, setSourceDetail] = useState(null)
   const [sourceLoading, setSourceLoading] = useState(false)
@@ -96,6 +98,14 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
     }
   }, [])
 
+  useEffect(() => {
+    let cancelled = false
+    api.collections()
+      .then((payload) => { if (!cancelled) setCollections(payload.items || []) })
+      .catch(() => { if (!cancelled) setCollections([]) })
+    return () => { cancelled = true }
+  }, [])
+
   const ask = useCallback(async (question) => {
     const text = (question ?? input).trim()
     if (!text || pending) return
@@ -108,6 +118,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
         session_id: sessionId,
         uploaded_only: uploadedOnly,
         source_type: sourceType || null,
+        collection_ids: scopeId ? [scopeId] : [],
       })
       setMessages((prev) => [...prev, {
         role: 'assistant',
@@ -115,6 +126,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
         text: result.answer,
         message: result.message,
         citations: result.citations || [],
+        scope: scopeId ? (collections.find((item) => item.id === scopeId)?.name || scopeId) : null,
         model: result.model,
         latency: result.latency_ms,
         usage: result.usage,
@@ -138,7 +150,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
       loadHistory()
       textareaRef.current?.focus()
     }
-  }, [input, pending, sessionId, uploadedOnly, sourceType, notify, openCitation, loadHistory])
+  }, [input, pending, sessionId, uploadedOnly, sourceType, scopeId, collections, notify, openCitation, loadHistory])
 
   const onKeyDown = (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
@@ -290,6 +302,9 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
                     <>
                       <Markdown text={message.text} />
                       <div className="msg-meta">
+                        {message.scope ? (
+                          <Badge tone="warn" icon="layers">Scoped to {message.scope}</Badge>
+                        ) : null}
                         <span>{message.model}</span>
                         <span>·</span>
                         <span>{ms(message.latency)}</span>
@@ -409,6 +424,20 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
               {(sourceTypes || []).map((item) => (
                 <option key={item.source_type} value={item.source_type}>
                   {sourceLabel(item.source_type)} ({item.count})
+                </option>
+              ))}
+            </select>
+            <select
+              className="select"
+              style={{ width: 'auto', minHeight: 30, height: 30, padding: '0 30px 0 10px', fontSize: 'var(--fs-xs)' }}
+              value={scopeId}
+              onChange={(event) => setScopeId(event.target.value)}
+              aria-label="Scope this question to a collection"
+            >
+              <option value="">Whole corpus</option>
+              {collections.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name} ({item.document_count})
                 </option>
               ))}
             </select>
