@@ -67,18 +67,7 @@ export default function Overview({ health, onNavigate, onOpenDocument, refreshSi
   return (
     <div className="page">
       <section className="hero" aria-labelledby="hero-title">
-        <div className="hero-media" aria-hidden="true">
-          <img
-            src="/hero-mesh.webp"
-            srcSet="/hero-mesh-800.webp 800w, /hero-mesh.webp 1600w"
-            sizes="(max-width: 900px) 100vw, 760px"
-            alt=""
-            width="1600"
-            height="900"
-            decoding="async"
-            fetchPriority="high"
-          />
-        </div>
+        <div className="hero-media" aria-hidden="true" />
         <div className="hero-inner">
           <div className="hero-copy">
             <span className="eyebrow">Grounded product intelligence</span>
