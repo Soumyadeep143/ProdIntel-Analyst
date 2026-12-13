@@ -287,6 +287,17 @@ class Store:
         doc_id = str(doc["id"]).strip()
         body = str(doc.get("body") or "")
         chunks = chunk_text(body, self.chunk_size, self.chunk_overlap)
+        # Embeddings are computed before the connection is taken: they are CPU work, and
+        # holding the database connection while they ran kept other requests waiting.
+        title_for_index = str(doc.get("title") or doc_id)
+        tag_text_for_index = " ".join(str(tag) for tag in (doc.get("tags") or [])
+                                     if isinstance(tag, str))
+        chunk_rows = [
+            (f"{doc_id}#{index}", doc_id, index, text, start, end,
+             embed(f"{title_for_index} {tag_text_for_index} {text}").tobytes(),
+             f"{title_for_index}\n{tag_text_for_index}\n{text}")
+            for index, (text, start, end) in enumerate(chunks)
+        ]
         with self.conn() as c:
             c.execute("DELETE FROM chunks_fts WHERE doc_id = ?", (doc_id,))
             c.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
@@ -325,23 +336,17 @@ class Store:
                     1 if bump_version else 0,
                 ),
             )
-            title = str(doc.get("title") or doc_id)
-            tags = doc.get("tags") or []
-            tag_text = " ".join(str(tag) for tag in tags if isinstance(tag, str))
-            for index, (text, start, end) in enumerate(chunks):
-                chunk_id = f"{doc_id}#{index}"
-                # The title is indexed with every chunk: a question about "search timeouts"
-                # should reach the document whose title says exactly that.
-                c.execute(
-                    "INSERT INTO chunks (id, doc_id, idx, text, char_start, char_end, vec) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (chunk_id, doc_id, index, text, start, end,
-                     embed(f"{title} {tag_text} {text}").tobytes()),
-                )
-                c.execute(
-                    "INSERT INTO chunks_fts (chunk_id, doc_id, text) VALUES (?, ?, ?)",
-                    (chunk_id, doc_id, f"{title}\n{tag_text}\n{text}"),
-                )
+            # The title is indexed with every chunk: a question about "search timeouts"
+            # should reach the document whose title says exactly that.
+            c.executemany(
+                "INSERT INTO chunks (id, doc_id, idx, text, char_start, char_end, vec) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [row[:7] for row in chunk_rows],
+            )
+            c.executemany(
+                "INSERT INTO chunks_fts (chunk_id, doc_id, text) VALUES (?, ?, ?)",
+                [(row[0], row[1], row[7]) for row in chunk_rows],
+            )
         return {"id": doc_id, "chunks": len(chunks), "chars": len(body)}
 
     def find_by_content_sha(self, sha: str) -> Optional[dict]:

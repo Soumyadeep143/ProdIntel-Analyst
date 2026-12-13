@@ -165,7 +165,11 @@ class PostgresStore:
 
     @contextmanager
     def conn(self) -> Iterator[psycopg.Connection]:
-        with self._lock, self.pool.connection() as connection:
+        # No process-wide lock here. The pool hands each caller its own connection and
+        # Postgres serialises the transactions that actually conflict. Holding one global
+        # lock across a whole transaction meant a single ingestion stalled every other
+        # request in the process for as long as it ran.
+        with self.pool.connection() as connection:
             try:
                 yield connection
                 connection.commit()
@@ -174,7 +178,7 @@ class PostgresStore:
                 raise
 
     def _init_schema(self) -> None:
-        with self.conn() as c, c.cursor() as cur:
+        with self._lock, self.conn() as c, c.cursor() as cur:
             cur.execute(SCHEMA_SQL % {"dim": VECTOR_DIM})
             try:
                 cur.execute(
@@ -197,6 +201,16 @@ class PostgresStore:
         title = str(doc.get("title") or doc_id)
         tags = [str(tag) for tag in (doc.get("tags") or []) if isinstance(tag, str)]
         chunks = chunk_text(body, self.chunk_size, self.chunk_overlap)
+        # Embeddings are pure CPU work, so they are computed before the transaction
+        # opens. Doing them inside it kept a database connection busy for the whole
+        # run, which is what made an ingest block unrelated requests.
+        chunk_rows = []
+        for index, (text, start, end) in enumerate(chunks):
+            search_text = f"{title}\n{' '.join(tags)}\n{text}"
+            chunk_rows.append(
+                (f"{doc_id}#{index}", doc_id, index, text, search_text, start, end,
+                 _vector_literal(embed(f"{title} {' '.join(tags)} {text}")))
+            )
         with self.conn() as c, c.cursor() as cur:
             cur.execute("DELETE FROM chunks WHERE doc_id = %s", (doc_id,))
             cur.execute(
@@ -225,14 +239,11 @@ class PostgresStore:
                     bool(bump_version),
                 ),
             )
-            for index, (text, start, end) in enumerate(chunks):
-                chunk_id = f"{doc_id}#{index}"
-                search_text = f"{title}\n{' '.join(tags)}\n{text}"
-                cur.execute(
+            if chunk_rows:
+                cur.executemany(
                     "INSERT INTO chunks (id, doc_id, idx, text, search_text, char_start, "
                     "char_end, vec) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector)",
-                    (chunk_id, doc_id, index, text, search_text, start, end,
-                     _vector_literal(embed(f"{title} {' '.join(tags)} {text}"))),
+                    chunk_rows,
                 )
         return {"id": doc_id, "chunks": len(chunks), "chars": len(body)}
 

@@ -26,7 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
-from app import __version__
+from app import __version__, ingest_queue
 from app.agents import run_research
 from app.config import settings
 from app.limits import RequestLimitsMiddleware, describe_limits
@@ -493,7 +493,6 @@ def _index_upload(store, doc_id: str, document: dict, session_id: Optional[str])
 
 @app.post("/api/documents/upload", tags=["Documents"], summary="Upload and ingest one file")
 async def upload_document(
-    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     session_id: Optional[str] = Query(default=None, max_length=120),
     title: Optional[str] = Query(default=None, max_length=300),
@@ -541,6 +540,12 @@ async def upload_document(
         "related_ids": [],
     }
     queued = len(content) >= settings.background_ingest_kb * 1024
+    if queued and not ingest_queue.has_room():
+        raise HTTPException(
+            status_code=503,
+            detail="The ingestion queue is full. Try again in a minute.",
+            headers={"Retry-After": "60"},
+        )
     if queued:
         # Create the row in the queued state so the document is visible with its
         # metadata while its chunks are still being written. The version stays 1:
@@ -548,7 +553,9 @@ async def upload_document(
         store.upsert_document({**document, "body": ""}, dataset="upload",
                               session_id=session_id, bump_version=False)
         store.set_document_status(doc_id, "queued")
-        background_tasks.add_task(_index_upload, store, doc_id, document, session_id)
+        # One dedicated worker, one document at a time: the upload returns as soon as
+        # the row exists, and the request threads stay free while it indexes.
+        ingest_queue.submit(lambda: _index_upload(store, doc_id, document, session_id))
         return {
             "id": doc_id,
             "title": document["title"],

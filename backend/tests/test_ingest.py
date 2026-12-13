@@ -196,7 +196,8 @@ def test_large_upload_is_queued_then_indexed_at_version_one(client, monkeypatch)
     assert body["version"] == 1
     assert body["chunks"] == 0
 
-    # TestClient runs background tasks before returning, so the row must be complete.
+    # Ingestion runs on the queue's single worker, off the request path.
+    assert main.ingest_queue.wait_idle(30), "background ingestion did not finish"
     document = client.get(f"/api/documents/{body['id']}").json()
     assert document["status"] == "indexed"
     assert int(document["version"]) == 1, "the first successful index completes version 1"
