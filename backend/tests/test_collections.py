@@ -168,3 +168,32 @@ def test_a_date_filter_keeps_only_recent_documents(client):
     finally:
         for doc_id in ("DATE-OLD", "DATE-NEW", "DATE-NONE"):
             store.delete_document(doc_id)
+
+
+def test_metadata_filters_are_enforced_in_retrieval(client):
+    store = client.app.state.store
+    store.upsert_document({"id": "META-A", "title": "Kestrel billing note", "source_type": "interview",
+                           "author": "Dana Rao", "tags": ["billing", "kestrel"],
+                           "body": "kestrel billing usage disagreement from Dana"}, dataset="sample")
+    store.upsert_document({"id": "META-B", "title": "Other billing note", "source_type": "interview",
+                           "author": "Sam Okafor", "tags": ["billing"],
+                           "body": "kestrel billing usage disagreement from Sam"}, dataset="sample")
+    try:
+        by_author = client.post("/api/query", json={"question": "kestrel billing usage disagreement",
+                                                    "author": "dana rao"})
+        ids = [citation["id"] for citation in by_author.json().get("citations", [])]
+        assert "META-A" in ids
+        assert "META-B" not in ids
+
+        by_tag = client.post("/api/query", json={"question": "kestrel billing usage disagreement",
+                                                 "tag": "kestrel"})
+        tagged = [citation["id"] for citation in by_tag.json().get("citations", [])]
+        assert "META-A" in tagged
+        assert "META-B" not in tagged
+
+        unfiltered = client.post("/api/query", json={"question": "kestrel billing usage disagreement"})
+        both = [citation["id"] for citation in unfiltered.json().get("citations", [])]
+        assert {"META-A", "META-B"} <= set(both)
+    finally:
+        for doc_id in ("META-A", "META-B"):
+            store.delete_document(doc_id)

@@ -81,6 +81,8 @@ class Retriever:
         session_id: Optional[str] = None,
         allowed_document_ids: Optional[set[str]] = None,
         since_days: Optional[int] = None,
+        author: Optional[str] = None,
+        tag: Optional[str] = None,
     ) -> list[dict]:
         top_k = top_k or self.top_k
         terms = tokenize(question)
@@ -132,6 +134,14 @@ class Retriever:
             if allowed_document_ids is not None and doc["id"] not in allowed_document_ids:
                 continue
             if source_type and doc["source_type"] != source_type:
+                continue
+            # Metadata filters are enforced here for the same reason as the scope: a caller
+            # that forgets to pass them through cannot get an unfiltered answer instead.
+            if author and (doc.get("author") or "").strip().lower() != author.strip().lower():
+                continue
+            if tag and tag.strip().lower() not in {
+                str(item).strip().lower() for item in (doc.get("tags") or [])
+            }:
                 continue
             if uploaded_only and doc["dataset"] != "upload":
                 continue

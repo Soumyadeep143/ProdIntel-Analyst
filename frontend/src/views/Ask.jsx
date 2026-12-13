@@ -43,6 +43,8 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
   const [uploadedOnly, setUploadedOnly] = useState(false)
   const [sourceType, setSourceType] = useState('')
   const [sinceDays, setSinceDays] = useState('')
+  const [meta, setMeta] = useState('')
+  const [facets, setFacets] = useState({ authors: [], tags: [] })
   const [collections, setCollections] = useState([])
   const [saved, setSaved] = useState([])
   const [pinned, setPinned] = useState([])
@@ -123,6 +125,20 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
   }, [])
 
   useEffect(() => { loadPinned() }, [loadPinned])
+
+  useEffect(() => {
+    let cancelled = false
+    api.documents({ limit: 200 })
+      .then((payload) => {
+        if (cancelled) return
+        const items = payload.items || []
+        const authors = [...new Set(items.map((doc) => (doc.author || '').trim()).filter(Boolean))].sort()
+        const tags = [...new Set(items.flatMap((doc) => (doc.tags || []).map((tag) => String(tag).trim()).filter(Boolean)))].sort()
+        setFacets({ authors, tags })
+      })
+      .catch(() => { if (!cancelled) setFacets({ authors: [], tags: [] }) })
+    return () => { cancelled = true }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -207,6 +223,8 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
         source_type: sourceType || null,
         collection_ids: scopeId ? [scopeId] : [],
         since_days: sinceDays ? Number(sinceDays) : null,
+        author: meta.startsWith('author:') ? meta.slice(7) : null,
+        tag: meta.startsWith('tag:') ? meta.slice(4) : null,
       })
       setMessages((prev) => [...prev, {
         role: 'assistant',
@@ -238,7 +256,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
       loadHistory()
       textareaRef.current?.focus()
     }
-  }, [input, pending, sessionId, uploadedOnly, sourceType, sinceDays, scopeId, collections, notify, openCitation, loadHistory])
+  }, [input, pending, sessionId, uploadedOnly, sourceType, sinceDays, meta, scopeId, collections, notify, openCitation, loadHistory])
 
   const runSaved = useCallback((item) => {
     setScopeId(item.collection_ids?.[0] || '')
@@ -575,6 +593,31 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
                 </option>
               ))}
             </select>
+            {facets.authors.length || facets.tags.length ? (
+              <select
+                className="select"
+                style={{ width: 'auto', minHeight: 30, height: 30, padding: '0 30px 0 10px', fontSize: 'var(--fs-xs)' }}
+                value={meta}
+                onChange={(event) => setMeta(event.target.value)}
+                aria-label="Filter by author or tag"
+              >
+                <option value="">Any author or tag</option>
+                {facets.authors.length ? (
+                  <optgroup label="Author">
+                    {facets.authors.map((author) => (
+                      <option key={`a-${author}`} value={`author:${author}`}>{author}</option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {facets.tags.length ? (
+                  <optgroup label="Tag">
+                    {facets.tags.map((tag) => (
+                      <option key={`t-${tag}`} value={`tag:${tag}`}>{tag}</option>
+                    ))}
+                  </optgroup>
+                ) : null}
+              </select>
+            ) : null}
             <select
               className="select"
               style={{ width: 'auto', minHeight: 30, height: 30, padding: '0 30px 0 10px', fontSize: 'var(--fs-xs)' }}
