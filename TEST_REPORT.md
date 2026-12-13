@@ -48,6 +48,31 @@ The six skips are the Postgres-store tests: they need a live Postgres URL, so th
 being reported as passing. The suite covers health, ingest, retrieval, query, research, analytics, the
 lifecycle and versioning rules, the store parity guard, the limits middleware and the upload cap.
 
+## Lighthouse on the deployed build, 13 Dec 21:06 IST
+
+Commit `f4649bb`, served as `assets/index-D4oj_MCB.js`. Mobile profile, simulated throttling, headless Chrome,
+run against the production URL.
+
+| Run | Perf | A11y | Best practices | SEO | LCP | FCP | TBT | CLS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Cold (first run after deploy) | 75 | 96 | 100 | 100 | 3.3 s | 0.9 s | 630 ms | 0.068 |
+| Warm (clean re-run) | 78 | 96 | 100 | 100 | 3.3 s | 0.9 s | 530 ms | 0.068 |
+
+A run in between these two scored 59 with a TBT of 1490 ms. That one is not a property of the site: I had a
+second headless Chrome doing the 320px ask flow at the same time on the same machine, so the two runs
+competed for CPU. It is reported here rather than deleted because a number I measured should not vanish
+just because it was my own fault.
+
+For comparison, the same profile on the pre-rebuild bundle measured performance 65–69 with an LCP of 10–18 s.
+The improvement comes from the prerendered frame plus the lighter bundle.
+
+**Bundle hash note.** My local build of `f4649bb` produces `assets/index-DFHlpWPB.js`; Vercel served
+`assets/index-D4oj_MCB.js` (33,928 bytes against 34,018 locally). The prerendered frame in the served HTML is
+byte-identical to my local build's frame, and the served bundle contains the lifecycle strings added in
+`ad7fbaf` ("Re-index", "Archive"), so the deployed code is this source. The byte difference comes from
+Vercel's build environment, which I have not pinned down, and the hash difference means the asset name alone
+cannot be used as proof of a commit; the frame comparison and the string check are what prove it here.
+
 ## Live integration checks (curl, 13 Dec 2026)
 
 | Check | Result |
