@@ -76,3 +76,26 @@ def test_without_an_answer_it_does_not_pretend_to_measure_citation_behaviour():
     assert report["band"] in {"partial", "thin"}
     cited_measure = next(item for item in report["measures"] if item["key"] == "cited")
     assert cited_measure["value"] == "not measured: no answer"
+
+
+def test_the_fused_ranking_is_measured_against_its_halves(client):
+    """hybrid is a claim about retrieval quality, so it has to be compared, not asserted."""
+    response = client.post("/api/evals/run", params={"compare": "true", "k": 4})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body["strategies"]) == {"hybrid", "lexical", "vector"}
+    for run in body["strategies"].values():
+        assert run["cases"] == 5
+        assert 0.0 <= run["mean_recall"] <= 1.0
+        assert 0.0 <= run["mean_precision"] <= 1.0
+    assert set(body["hybrid_minus"]) == {"lexical", "vector"}
+    assert len(body["per_case_recall"]) == 5
+    assert "not answer quality" in body["note"]
+
+
+def test_a_single_strategy_can_be_run_and_an_unknown_one_is_refused(client):
+    lexical = client.post("/api/evals/run", params={"strategy": "lexical"})
+    assert lexical.status_code == 200
+    assert lexical.json()["strategy"] == "lexical"
+    unknown = client.post("/api/evals/run", params={"strategy": "magic"})
+    assert unknown.status_code == 422

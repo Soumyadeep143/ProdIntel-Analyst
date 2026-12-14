@@ -32,9 +32,9 @@ from app import __version__, ingest_queue
 from app.agents import run_research
 from app.config import settings
 from app.limits import RequestLimitsMiddleware, describe_limits
-from app.evals import run_evaluation
+from app.evals import compare_strategies, run_evaluation
 from app.llm import LLMError, llm
-from app.retrieval import Retriever, context_block
+from app.retrieval import STRATEGIES, Retriever, context_block
 from app.sample_data import SAMPLE_VERSION, sample_documents
 from app.store import content_sha, utc_now
 
@@ -1058,5 +1058,12 @@ def read_memory(session_id: str):
 
 # ---------------------------------------------------------------------- evals
 @app.post("/api/evals/run", tags=["Evaluation"], summary="Run the retrieval evaluation")
-def evals_run(k: int = Query(default=4, ge=1, le=10)):
-    return run_evaluation(get_retriever(), k=k)
+def evals_run(k: int = Query(default=4, ge=1, le=10),
+              compare: bool = Query(default=False),
+              strategy: str = Query(default="hybrid")):
+    retriever = get_retriever()
+    if compare:
+        return compare_strategies(retriever, k=k)
+    if strategy not in STRATEGIES:
+        raise HTTPException(status_code=422, detail=f"Unknown strategy: {strategy}")
+    return run_evaluation(retriever, k=k, strategy=strategy)

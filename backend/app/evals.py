@@ -38,13 +38,13 @@ EVAL_CASES: list[dict[str, Any]] = [
 ]
 
 
-def run_evaluation(retriever: Retriever, k: int = 4) -> dict:
+def run_evaluation(retriever: Retriever, k: int = 4, strategy: str = "hybrid") -> dict:
     cases = []
     recall_total = 0.0
     precision_total = 0.0
     mrr_total = 0.0
     for case in EVAL_CASES:
-        hits = retriever.search(case["question"], top_k=k)
+        hits = retriever.search(case["question"], top_k=k, strategy=strategy)
         retrieved = [hit["id"] for hit in hits]
         gold = set(case["gold"])
         found = [doc_id for doc_id in retrieved if doc_id in gold]
@@ -75,9 +75,50 @@ def run_evaluation(retriever: Retriever, k: int = 4) -> dict:
     count = len(EVAL_CASES) or 1
     return {
         "k": k,
+        "strategy": strategy,
         "cases": len(EVAL_CASES),
         "mean_recall": round(recall_total / count, 2),
         "mean_precision": round(precision_total / count, 2),
         "mrr": round(mrr_total / count, 2),
         "results": cases,
+    }
+
+
+def compare_strategies(retriever: Retriever, k: int = 4) -> dict:
+    """Measure the fused ranking against each of its halves on the same cases.
+
+    The point is not to celebrate a winner. It is that "hybrid search" is a claim, and a claim
+    about retrieval quality needs a number and a case list behind it, including the cases where
+    it does not win.
+    """
+    runs = {strategy: run_evaluation(retriever, k=k, strategy=strategy)
+            for strategy in ("hybrid", "lexical", "vector")}
+    hybrid = runs["hybrid"]
+    deltas = {}
+    for name, run in runs.items():
+        if name == "hybrid":
+            continue
+        deltas[name] = {
+            "recall": round(hybrid["mean_recall"] - run["mean_recall"], 2),
+            "precision": round(hybrid["mean_precision"] - run["mean_precision"], 2),
+            "mrr": round(hybrid["mrr"] - run["mrr"], 2),
+        }
+
+    per_case = []
+    for index, case in enumerate(EVAL_CASES):
+        row = {"question": case["question"]}
+        for name, run in runs.items():
+            row[name] = run["results"][index]["recall"]
+        per_case.append(row)
+
+    return {
+        "k": k,
+        "cases": len(EVAL_CASES),
+        "strategies": runs,
+        "hybrid_minus": deltas,
+        "per_case_recall": per_case,
+        "note": (
+            "Recall, precision and MRR are measured against gold document ids for the bundled "
+            "sample corpus. They describe retrieval on these cases only, not answer quality."
+        ),
     }

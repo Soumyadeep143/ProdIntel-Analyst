@@ -20,6 +20,7 @@ from app.store import Store, tokenize
 
 # Fusion weights: lexical precision is the stronger signal for support and
 # engineering text, the term vector softens ranking when wording differs.
+STRATEGIES = ("hybrid", "lexical", "vector")
 BM25_WEIGHT = 0.65
 VECTOR_WEIGHT = 0.35
 # A vector-only match below this cosine is noise (unrelated documents score
@@ -83,29 +84,43 @@ class Retriever:
         since_days: Optional[int] = None,
         author: Optional[str] = None,
         tag: Optional[str] = None,
+        strategy: str = "hybrid",
     ) -> list[dict]:
         top_k = top_k or self.top_k
         terms = tokenize(question)
         if not terms and not question.strip():
             return []
 
+        if strategy not in STRATEGIES:
+            raise ValueError(f"Unknown retrieval strategy: {strategy}")
+
         bm25 = self.store.bm25_search(terms, limit=max(40, top_k * 8))
         vector = self.store.vector_search(question, limit=max(40, top_k * 8))
 
-        if not bm25 and (not vector or vector[0]["score"] < VECTOR_ONLY_FLOOR):
+        # Lexical-only and vector-only runs exist so the fused ranking can be measured against
+        # each of its halves instead of being asserted to be better.
+        if strategy == "lexical":
+            if not bm25:
+                return []
+        elif strategy == "vector":
+            if not vector or vector[0]["score"] < VECTOR_ONLY_FLOOR:
+                return []
+        elif not bm25 and (not vector or vector[0]["score"] < VECTOR_ONLY_FLOOR):
             # Nothing in the corpus is lexically or semantically close enough.
             return []
 
         top_bm25 = max((hit["score"] for hit in bm25), default=0.0) or 1.0
         scores: dict[str, float] = {}
         payload: dict[str, dict] = {}
-        for hit in bm25:
-            scores[hit["chunk_id"]] = BM25_WEIGHT * (hit["score"] / top_bm25)
-            payload[hit["chunk_id"]] = hit
-        for hit in vector:
-            contribution = VECTOR_WEIGHT * max(hit["score"], 0.0)
-            scores[hit["chunk_id"]] = scores.get(hit["chunk_id"], 0.0) + contribution
-            payload.setdefault(hit["chunk_id"], hit)
+        if strategy in ("hybrid", "lexical"):
+            for hit in bm25:
+                scores[hit["chunk_id"]] = BM25_WEIGHT * (hit["score"] / top_bm25)
+                payload[hit["chunk_id"]] = hit
+        if strategy in ("hybrid", "vector"):
+            for hit in vector:
+                contribution = VECTOR_WEIGHT * max(hit["score"], 0.0)
+                scores[hit["chunk_id"]] = scores.get(hit["chunk_id"], 0.0) + contribution
+                payload.setdefault(hit["chunk_id"], hit)
 
         # An explicit document id in the question should always surface that document.
         mentioned = {token.upper() for token in terms if any(ch.isdigit() for ch in token)}
