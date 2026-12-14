@@ -1,38 +1,84 @@
-# Deployment report — ProdIntel Analyst
+# ProdIntel deployment report
 
-| Component | Platform | URL | Deploy path |
+State as of 14 Dec 2026, 07:40 IST. Every claim here was read from the deployment APIs or the live
+service, not from a build log.
+
+## What is deployed
+
+| Piece | Where | Live version | How it was verified |
 | --- | --- | --- | --- |
-| Dashboard | Vercel | https://prodintel-analyst.vercel.app | git push to `Soumyadeep143/ProdIntel-Analyst@main`, git-linked |
-| API | Render (free) | https://prodintel-analyst.onrender.com | `render.yaml`, autoDeploy on push |
-| Database | Supabase Postgres + pgvector | pooler host in `DATABASE_URL` | managed |
+| API | Render, service `srv-d96feggk1i2s73fs7lbg`, Docker build from `backend/Dockerfile` | `68546a9` (ceiling commit) | Render deploy record names the commit and reports `live`; `/api/health` returns 200 with backend `postgres` |
+| Frontend | Vercel, project `prj_hzovdiX3UsM1baAJnc3eloxDJ6so`, root `frontend`, framework Vite | `724dcba` (bundle `assets/index-BrR1RP9t.js`) | the live HTML names that bundle; the page was driven in a browser |
+| Database | Supabase Postgres with pgvector, reached by `DATABASE_URL` | live | `/api/system/info` reports `storage.mode: durable`, backend `postgres`, pooler host |
+| Model | Groq, `openai/gpt-oss-120b` | live | a live `POST /api/query` returned `status: ok` with a real answer and six citations |
 
-## This deployment
+Two hostnames serve the same frontend build: `prodintel-analyst.vercel.app` and
+`prodintel-soumyadeep.vercel.app`. CORS on the API allows both plus `localhost:5173`.
 
-- Commit `8732d73` — the UI rebuild. Push triggered the Vercel build automatically; the live document
-  switched from `assets/index-BQs9DNiC.js` to `assets/index-Be3KC5JX.js` within ~90 s. No manual deploy.
-- Commit `docs: describe the dashboard design system…` — documentation only.
-- Render was not redeployed by hand at any point. The API serves the same code as before this pass; no
-  backend file changed.
+## Environment variables the API needs
 
-## Persistence evidence
+| Variable | Purpose | Set? |
+| --- | --- | --- |
+| `DATABASE_URL` | Postgres with pgvector; without it the store falls back to SQLite on an ephemeral disk and the boot log says so | yes |
+| `GROQ_API_KEY` | model access; without it Ask answers with `llm_not_configured` | yes |
+| `ALLOWED_ORIGINS` | CORS allow-list | yes, three origins |
+| `RATE_LIMIT_PER_MINUTE` | general per-IP window, default 120 | default |
+| `EXPENSIVE_RATE_LIMIT_PER_MINUTE` | model-call window per IP, default 12 | default |
+| `GLOBAL_MODEL_CALLS_PER_HOUR` | instance-wide model-call ceiling, default 300 | default |
+| `EMBEDDING_BACKEND` | `hashed` (default) or `bge` | default, `hashed` |
+| `INGEST_MAX_MB_WITH_MODEL` | ingest size refused with a 503 while the model is resident, default 2 | default |
+| `API_KEY` | optional gate on expensive paths | not set |
 
-`/api/health` reports `storage.mode = durable`, `backend = postgres`, and `counts.last_indexed_at`
-`2026-12-13T12:18:41Z` while the process uptime was about 18 minutes at the time of the call. The corpus
-therefore predates the running process: it survived the restarts that happened earlier in the day,
-including the suspend/wake and redeploy recorded in the project history. `DATABASE_URL` points at the
-Supabase pooler, so documents, chunks, vectors and history are not on the instance disk.
+## How a release is made
 
-## Configuration
+1. Commit locally with tests green (`pytest`, `eslint`, `vitest`, `build`).
+2. Push to `main` on GitHub (`Soumyadeep143/ProdIntel-Analyst`).
+3. Render builds the Docker image and deploys the API on its own. Verified by reading the deploy
+   record for the commit, not by assuming.
+4. Vercel builds the frontend from the same push. Verified by reading the deployment list for the
+   commit, then by fetching the live HTML and checking which bundle it names.
+5. Run the critical workflows against the live service and clean up the rows the checks created.
 
-- `ALLOWED_ORIGINS` allows the production dashboard only. A preview served from a LAN address is refused
-  by CORS, which is the intended behaviour and was observed during local testing.
-- `VITE_API_BASE_URL` is set in Vercel. The client also defaults to the production API when the variable is
-  missing, so a forgotten setting can no longer ship a build pointed at `localhost`.
+Never by: a manual Render API deploy, a Vercel CLI deploy, or a `vercel.json` rewrite of the
+project link. Those are recorded as refusals rather than used.
 
-## Known deployment risks
+## What is blocked, and why
 
-1. **Free instance cold start.** The first request after idle takes tens of seconds; the UI shows its
-   loading state and a timeout message rather than hanging, but a first-time visitor waits.
-2. **Render GitHub app coverage is a selected list, not all repositories.** Pushes to this repo did produce
-   Vercel deploys; the Render webhook for this service is not proven by this pass.
-3. **No rate limiting.** The public API is unauthenticated and unmetered.
+**The frontend is eight commits behind `main`.** Vercel refuses the build under the account's
+per-project build rate limit. The evidence is the commit status GitHub records on each pushed SHA:
+
+```
+context: Vercel, state: failure,
+description: "Deployment rate limited — retry in 24 hours.",
+target_url: https://vercel.com/soumyadeep143s-projects?upgradeToPro=build-rate-limit
+```
+
+The webhook fires and Vercel declines to build, so no deployment record appears at all. The limit
+was hit at 19:32Z on 13 Dec and clears around 19:32Z on 14 Dec. The cause was fifteen separate
+pushes in one evening, each of which is a build; the lesson is to batch commits and push once.
+
+**CI cannot be pushed.** `.github/workflows/ci.yml` is written and held in the working copy.
+GitHub rejects the push: "refusing to allow a Personal Access Token to create or update workflow
+`.github/workflows/ci.yml` without `workflow` scope". It needs either a token with that scope or
+the file pasted into the repository through the web UI. Until then no test has ever run without a
+human starting it, and the six Postgres store tests have never executed anywhere.
+
+## Verification that is deliberately not claimed
+
+- No performance figure is claimed as controlled. Lighthouse on this host has produced TBT 17,610
+  ms and 148 ms for the same unchanged URL; only before/after pairs from the same recorder are
+  used, and the one that matters is CLS 0.441 to 0.025 on the fixed build, which is **not live**.
+- The twelve-viewport audit is current for Ask only up to `72dad42`; later frontend commits have
+  not been audited.
+- The deployed RSS after the embedding migration has not been measured yet, because the migration
+  is not deployed yet.
+
+## Rollback
+
+- API: revert the commit and push; Render redeploys the previous image. For the embedding change
+  specifically, `EMBEDDING_BACKEND=hashed` restores the old path without a redeploy, because the
+  old vectors are still in their original column.
+- Frontend: the previous Vercel deployment stays addressable by URL and can be promoted from the
+  dashboard.
+- Data: nothing in this project has ever run a destructive migration. Every schema change is
+  additive (`ALTER TABLE ... ADD COLUMN`), and the re-embed writes to a second column.

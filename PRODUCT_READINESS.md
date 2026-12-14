@@ -5,6 +5,50 @@ detail behind ProdIntel's row. Every claim carries the measurement or the source
 
 Last updated: 14 Dec 2026, 02:10 IST.
 
+## Master row (Part 10 vocabulary)
+
+| Project | P0 | P1 | P2 | API | Security | Responsive | Tests | Deployment |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ProdIntel | VERIFIED | TESTING | IMPLEMENTING | VERIFIED | IMPLEMENTING | TESTING | VERIFIED | BLOCKED |
+
+How each cell is earned, not asserted:
+
+- **P0 VERIFIED**: all ten P0 rows below carry a live measurement. Nothing in P0 is outstanding.
+- **P1 TESTING**: every P1 capability is built and verified except shareable reports and
+  document-level permissions, which are BLOCKED on the sharing decision, so the column cannot be
+  VERIFIED yet.
+- **P2 IMPLEMENTING**: hybrid search is measured (and the measurement is unflattering), reranking
+  has an evaluation to configure against but no reranker, and the remaining P2 items are not
+  started.
+- **API VERIFIED**: 37 endpoints, each row in API_INVENTORY.md carrying auth, limits, persistence,
+  error handling, tests and status. Two integrations are BLOCKED and named.
+- **Security IMPLEMENTING**: the controls in SECURITY_REVIEW.md are enforced and checked, and seven
+  absences are named, the largest being that there is no authentication anywhere.
+- **Responsive TESTING**: Ask and Knowledge are 12 of 12 viewports on local builds; the audit is not
+  current for the newest frontend commits and four views are stale. See RESPONSIVE_TEST_REPORT.md.
+- **Tests VERIFIED**: 89 backend tests passed with 7 skips (all seven named), 29 frontend tests in 6
+  files, lint and build clean. "Verified" describes the suites that ran; the six Postgres tests have
+  never executed anywhere and are counted as skips, not passes.
+- **Deployment BLOCKED**: the API is live at `68546a9`, the frontend is eight commits behind `main`
+  because Vercel refuses the build under its per-project rate limit, and CI cannot be pushed without
+  the `workflow` token scope. See DEPLOYMENT_REPORT.md.
+
+A project can only be VERIFIED when the public deployment serves the verified commit. It does not,
+so this project is not VERIFIED, and no row below claims otherwise.
+
+## Part 10 documents
+
+| Document | What it holds |
+| --- | --- |
+| PRODUCT_REQUIREMENTS.md | target users, workflows, 30 requirements with priority, status and evidence, and the acceptance criteria |
+| ARCHITECTURE.md | runtime shape, store interface and parity rule, retrieval and answer paths, seams, what it deliberately does not do |
+| API_INVENTORY.md | every endpoint from the route table with auth, limits, persistence, errors, tests, status, plus integrations |
+| SECURITY_REVIEW.md | what is enforced and where, how each was checked, seven named absences with their risk, the prompt-injection surface |
+| RESPONSIVE_TEST_REPORT.md | audit method, viewports, per-view results, the defects it caught, known mobile limitations |
+| TEST_REPORT.md | exact commands and counts, every skip named, workflows verified by click-through, failures found and fixed, what is not covered |
+| DEPLOYMENT_REPORT.md | what is deployed and at which commit, environment variables, release procedure, what is blocked and why, rollback |
+| ROADMAP.md | the measured retrieval baseline, the cases the next change must move, the embedding migration and its cost, order of work |
+
 ## Status
 
 | Area | Status | Evidence |
