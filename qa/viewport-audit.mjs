@@ -172,7 +172,29 @@ const failures = report.filter(
     row.overflowX > 0 || row.errors.length || row.requests.length || !row.dataLoaded
     || row.reveal.hidden.length > 0,
 )
-if (failures.length) {
+// A blocked API makes every page render an error state, and an error state has its own
+// colours, its own small controls and no data. Those findings are about the API the build
+// points at, not about the build, and quoting them as a UI result is how a real regression
+// gets buried. So say which it was, and exit 2 rather than 1 so the two cannot be confused.
+const blocked = report.flatMap((row) =>
+  [...row.requests, ...row.errors].filter((item) => {
+    const text = typeof item === 'string' ? item : `${item.url} ${item.error}`
+    return /CORS|ERR_FAILED|ERR_CONNECTION|Access to fetch|net::/i.test(text)
+  }),
+)
+if (blocked.length) {
+  console.error(
+    `\nAPI UNREACHABLE FROM THIS ORIGIN (${blocked.length} blocked calls, first: ${String(
+      typeof blocked[0] === 'string' ? blocked[0] : blocked[0].url,
+    ).slice(0, 140)})`,
+  )
+  console.error(
+    'These results describe the error state, not the build. Serve the build against an API ' +
+      'that answers this origin (a local API, or the deployed one with this origin allowed), ' +
+      'then run again before quoting any number from this run.',
+  )
+  process.exitCode = 2
+} else if (failures.length) {
   console.error(`\n${failures.length} of ${report.length} checks failed`)
   process.exitCode = 1
 } else {

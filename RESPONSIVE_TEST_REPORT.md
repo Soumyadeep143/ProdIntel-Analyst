@@ -65,3 +65,27 @@ behind `main`, so an audit of the live URL would be an audit of an older build.
   wraps to three lines.
 - No real device testing. Every measurement here is Chrome at a set viewport with no on-screen
   keyboard; the keyboard case for the composer is established by geometry, not observed.
+
+## The Ask audit, re-run against a reachable API (14 Dec 2026, 07:52 IST)
+
+The Ask row above is 12 of 12 at `72dad42`, and it was flagged as stale. When it was re-run on
+the current tree the first time, it failed every viewport: three small tap targets and contrast
+failures (14 and 7 nodes) at every size. That was not a regression. The build had been pointed
+at the deployed API, whose `ALLOWED_ORIGINS` does not include the local origin, so every fetch
+was blocked by CORS and the audit was measuring the error state: error colours, small controls,
+no data.
+
+Re-run with the same build pointed at a local API on the same machine, Ask passes every
+viewport the script runs (11 of them, 320x568 through 1920x1080): no horizontal overflow, no
+small tap targets, no console errors, no failed requests, data loaded, nothing hidden behind a
+reveal. So the coverage line, the metadata select and the saved-searches card did not regress
+the Ask layout.
+
+Two changes came out of this, because the mistake was in the method rather than the page:
+
+1. `qa/viewport-audit.mjs` now names the artefact. If any request failed for a network reason or
+   the console reports a blocked fetch, it prints `API UNREACHABLE FROM THIS ORIGIN`, says the
+   numbers describe the error state and not the build, and exits 2 instead of 1. A layout
+   failure is 1, an invalid run is 2, and they can no longer be read as each other.
+2. The rule for every audit from here: pin the API the build points at, and state it in the row.
+   An audit that does not say which API answered is not evidence about the UI.
