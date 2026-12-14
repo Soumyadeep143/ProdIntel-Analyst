@@ -22,6 +22,7 @@ from typing import Any, Literal, Optional
 
 from app.sharing import Report, Requester, decide
 from app.coverage import coverage_report
+from app.embedding import embedding_status
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -321,6 +322,7 @@ def system_info():
                 settings.global_model_calls_per_hour,
             ),
         },
+        "embedding": embedding_status(settings.embedding_backend),
         "sample_version": SAMPLE_VERSION,
     }
 

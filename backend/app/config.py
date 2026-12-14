@@ -81,6 +81,10 @@ class Settings:
     expensive_rate_limit_per_minute: int = field(
         default_factory=lambda: _env_int("EXPENSIVE_RATE_LIMIT_PER_MINUTE", 12)
     )
+    # Which embedder produces the vectors: "hashed" (shipped, no dependency) or "bge" (a real
+    # model, measured better, about 240 MB resident). The default stays hashed until the app
+    # path reproduces the standalone measurement.
+    embedding_backend: str = field(default_factory=lambda: os.environ.get("EMBEDDING_BACKEND", "hashed").strip() or "hashed")
     # The whole instance's allowance of model calls per hour, across every caller. A per-IP
     # window cannot stop a script with many addresses; this can. 0 disables it (tests).
     global_model_calls_per_hour: int = field(
