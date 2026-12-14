@@ -124,3 +124,41 @@ Recorded because a test report that only shows green is not a test report:
 - No Postgres test has executed anywhere yet; that is the first thing the CI workflow would fix.
 - Accessibility is checked by the 32 px target assertion and manual reading, not by an automated
   audit tool.
+
+## The Postgres tests ran for the first time (14 Dec 2026, 07:54 IST)
+
+Until now the six Postgres tests and the four new share-link tests had never executed anywhere:
+they skip without `TEST_DATABASE_URL`, and the deployed instance is the only Postgres this
+project has. That is the difference between a green suite and a verified one, so a throwaway
+database was created on the same server the app uses (`prodintel_sharetests`, pgvector 0.8.2)
+and the tests were run against it.
+
+**Result: 10 passed in 24.5 s**, covering the store round-trip, lexical and vector retrieval,
+ingest jobs and the new share-link expiry and revocation. Then the ordinary suite without a
+database: 107 passed, 11 skipped.
+
+**What the first run found.** `test_document_roundtrip_and_retrieval` failed immediately with
+`AttributeError: 'NoneType' object has no attribute 'embed'`. Neither store sets an embedder in
+its constructor; the API sets one at startup (`main.py` calls `set_embedder(build_embedder(...))`).
+The SQLite fixture happens to run inside the app, which sets it; the Postgres fixture builds a
+store directly and never did. So the test had been written, never executed, and would have
+failed on its first run for a reason that had nothing to do with Postgres.
+
+Two changes came out of it:
+
+1. `vector_search` on both stores now raises a named `RuntimeError` saying no embedder is set and
+   that the API sets one at startup, instead of an `AttributeError` from inside the method.
+2. The Postgres fixture sets the hashed embedder, as the app does.
+
+**Share links, specifically.** Expiry and revocation are now tested against real Postgres, which
+is where the two behaviours that a local store can hide would fail: the stored timestamp coming
+back in a form the policy can compare against `now`, and revocation being visible to the next
+decision rather than cached. The tests cover a link minted already expired, a live link whose
+stored expiry is moved into the past behind the store's back, revocation and a second revocation
+that reports nothing changed, the token never being findable by its plaintext, and a document
+token not reading a report.
+
+**To re-run them.** `TEST_DATABASE_URL` must point at a database the tests may write to; the
+tests create only rows labelled `test-share-*` and delete them afterwards. The throwaway database
+is `prodintel_sharetests` on the app's own server, created with `CREATE DATABASE` plus
+`CREATE EXTENSION vector`. It is empty apart from test rows and can be dropped at any time.

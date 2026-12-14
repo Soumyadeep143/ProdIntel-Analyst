@@ -136,3 +136,16 @@ does not allow a local origin and the artifact has no way to point elsewhere. So
   differing only in the injected base.
 - **The shipped artifact** is verified structurally here (build succeeds, output present, the
   bundle and stylesheet names recorded above) and functionally only once deployed.
+
+## No serverless functions, so no filePathMap (14 Dec 2026, 07:55 IST)
+
+Checked after the cross-project report about `vercel build --prod` recording a `filePathMap` for
+each function: this project has none. `.vercel/output` contains no `functions` directory and no
+`filePathMap` anywhere in its output; `config.json` is routes and headers only, and the build
+produces static assets and nothing else. The dashboard is a static Vite build, and the API is a
+separate FastAPI service on Render, so no repository file is packaged into a function.
+
+That means the packaging risk does not apply here, and no `.vercelignore` was added: there is no
+function whose reach could be narrowed, and adding one would only change which files the static
+upload carries, with no leak path to close. If a server-side route is ever added to this project,
+the first thing to do is re-run this check.

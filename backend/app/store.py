@@ -640,6 +640,11 @@ class Store:
         return {"dry_run": False, "embedded": len(rows), **self.embedding_state()}
 
     def vector_search(self, query: str, limit: int = 40) -> list[dict]:
+        if self._embedder is None:
+            raise RuntimeError(
+                "No embedder is set on this store. Call set_embedder() before searching by "
+                "vector; the API does this at startup."
+            )
         state = self.embedding_state()
         column = "vec_v2" if state["complete"] else "vec"
         query_vec = self._embedder.embed(query)

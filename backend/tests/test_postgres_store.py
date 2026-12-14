@@ -21,6 +21,11 @@ def pg_store():
     from app.store_pg import PostgresStore
 
     store = PostgresStore(URL, chunk_size=400, chunk_overlap=60)
+    # The API sets the embedder at startup; without this the vector half of the round-trip
+    # test raised AttributeError on its first ever run, which is why these tests now run.
+    from app.embedding import build_embedder
+
+    store.set_embedder(build_embedder("hashed"))
     yield store
     for doc_id in ("pgtest-1", "pgtest-2"):
         store.delete_document(doc_id)
