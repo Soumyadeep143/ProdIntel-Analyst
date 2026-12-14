@@ -134,8 +134,12 @@ than by opinion.
 2. **Reranking with evaluation.** Only after a rewrite attempt, because a reranker on top of a
    question the index cannot match is tuning the wrong end. Configure against the harness above;
    the number to beat is hybrid 0.80 / 0.45 / 0.87.
-3. **Compare documents and document versions.** Version history is already stored and returned by
-   the API; there is no diff surface.
+3. **Compare documents and document versions.** Document-to-document comparison is built:
+   `POST /api/compare` returns shared terms, terms unique to each side, numbers present in one and
+   not the other, and a line diff, deterministically and with no model involved. Version-to-version
+   comparison needs stored bodies per version, which the store does not keep today: re-index
+   replaces the body, so the older text is gone. That half is a `document_versions` table written on
+   re-index, and it is not done.
 4. **Extract action items, decisions and unresolved questions**, and **detect conflicting
    information between documents**. Both are new capability rather than tuning, and both must cite
    the passages they came from.

@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal, Optional
 
 from app.sharing import Report, Requester, decide
+from app.compare import compare_documents
 from app.coverage import coverage_report
 from app.embedding import build_embedder, embedding_status
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -611,6 +612,24 @@ def _requester(request: Request) -> Requester:
         user_id=request.headers.get("X-User-Id"),
         presented_token=request.headers.get("X-Share-Token"),
     )
+
+
+class CompareRequest(BaseModel):
+    left_id: str = Field(min_length=1, max_length=120)
+    right_id: str = Field(min_length=1, max_length=120)
+
+
+@app.post("/api/compare", tags=["Documents"], summary="Compare two documents")
+def compare(payload: CompareRequest):
+    if payload.left_id == payload.right_id:
+        raise HTTPException(status_code=422, detail="Choose two different documents to compare.")
+    store = get_store()
+    left = store.get_document(payload.left_id)
+    right = store.get_document(payload.right_id)
+    missing = [doc_id for doc_id, doc in ((payload.left_id, left), (payload.right_id, right)) if not doc]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"No such document: {', '.join(missing)}.")
+    return compare_documents(left, right)
 
 
 @app.get("/api/reports/{query_id}", tags=["Reports"], summary="Read one answer as a report")

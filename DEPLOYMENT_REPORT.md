@@ -63,6 +63,36 @@ GitHub rejects the push: "refusing to allow a Personal Access Token to create or
 the file pasted into the repository through the web UI. Until then no test has ever run without a
 human starting it, and the six Postgres store tests have never executed anywhere.
 
+## The batch push, written down before it happens
+
+**When:** the batch is pushed at the first wake after the build window opens, targeted for
+01:00 IST on 15 Dec (19:32Z on 14 Dec), and not earlier. Twelve local commits go in one push,
+which is the lesson this project learned the hard way.
+
+**What the dry run must print before anything is written.** Against the live Postgres:
+
+```
+python -m app.reembed --dry-run
+  before.chunks        equals the chunk count the store reports
+  result.would_embed   equals before.chunks     (every chunk is in scope)
+  result.dim           == 384
+  result.backend       == "BAAI/bge-small-en-v1.5"
+  result.complete      == false                 (nothing written yet)
+```
+
+**If any of those is not true, the decision is already made: do not write.**
+
+| What the dry run shows | What happens next |
+| --- | --- |
+| `would_embed` lower than `chunks` | Stop. Some chunks are not reachable by the migration query; fix that first. |
+| `dim` is not 384 | Stop. The embedder is not the one that was measured, so the measurement does not apply. |
+| `backend` is not the bge model | Stop. The dry run is not exercising the measured path. |
+| `chunks` is 0 | Stop. An empty corpus means the store is not the one being served. |
+| all four hold | Write, re-read `embedding_state()` and require `complete: true` before setting `EMBEDDING_BACKEND=bge`. |
+
+**Rollback if the deployed RSS is unacceptable:** set `EMBEDDING_BACKEND=hashed` and redeploy. The
+old vectors were never overwritten, so nothing is lost and no re-embed is needed to go back.
+
 ## Verification that is deliberately not claimed
 
 - No performance figure is claimed as controlled. Lighthouse on this host has produced TBT 17,610
