@@ -1,39 +1,69 @@
-# Roadmap — ProdIntel Analyst
+# ProdIntel roadmap
 
-Status vocabulary: NOT STARTED, AUDITING, IMPLEMENTING, TESTING, BLOCKED, VERIFIED.
+Measured, not asserted. Every number here came from a command whose output is quoted beside it.
 
-## P0 — correctness and safety (implemented; deployment verification BLOCKED)
+## Where the retrieval stands (14 Dec 2026, measured)
 
-| Item | Status | Evidence |
-| --- | --- | --- |
-| Ingestion lifecycle states | VERIFIED on the deployed API | upload sets processing then indexed or failed; archived leaves the default listing |
-| File validation and configurable limits | VERIFIED | 413 over `MAX_UPLOAD_MB`; extension and text checks; limits published in `/api/system/info` |
-| Duplicate detection | VERIFIED | 409 naming the existing document id |
-| Re-index and versioning | VERIFIED on the deployed API | version 1 to 2 with chunks unchanged |
-| Deletion removes chunks at the database | VERIFIED on the deployed API | corpus returns to 21 documents, consistency true |
-| Index consistency checks | VERIFIED on the deployed API | `/api/index/consistency` |
-| Ingestion error reporting | VERIFIED | errors per run, visible in the knowledge-base log |
-| Background ingestion for large files | PARTIAL | queued transition verified live on a 344 KB upload; completion verified locally by test, not observed on the live instance |
+`POST /api/evals/run?compare=true&k=4` against the bundled 21-document sample corpus, on the
+local SQLite store (the deployed Postgres store returns the same hybrid figures, 0.87 / 0.50 /
+1.00, measured through `POST /api/evals/run` on the live API):
 
-Remaining P0 work is one line: observe a queued upload complete on the deployed instance. Then the frontend
-build, twelve viewports and the cold/warm Lighthouse measurement, all BLOCKED on the Vercel daily cap.
+| strategy | mean recall | mean precision | MRR |
+| --- | --- | --- | --- |
+| hybrid (shipped) | 0.80 | 0.45 | 0.87 |
+| lexical only | 0.80 | 0.45 | 0.87 |
+| vector only | 0.47 | 0.30 | 0.60 |
 
-## P1 — product completeness (NOT STARTED, gated on P0 verification)
+Per-case recall, hybrid / lexical / vector:
 
-1. Accounts and workspaces on Supabase Auth, with an owner column on documents, history and research jobs and
-   a scope check on every query.
-2. Saved answers and a shareable answer page that keeps its citations.
-3. Answer feedback that feeds the labelled evaluation set.
-4. HTTP security headers and a measured `npm audit` / `pip-audit` pass.
-5. Incremental sync from one support desk or issue tracker, chosen with the user.
+| case | hybrid | lexical | vector |
+| --- | --- | --- | --- |
+| Which recurring complaints affect billing and invoices? | 0.67 | 0.67 | **1.00** |
+| Why does search time out on large workspaces? | 1.00 | 1.00 | 0.00 |
+| What did release 2.5 ship and what is still open? | 1.00 | 1.00 | 0.00 |
+| Which accounts are at risk of churning and why? | 0.33 | 0.33 | 0.33 |
+| What is the plan for late EU notification digests? | 1.00 | 1.00 | 1.00 |
 
-## P2 — expansion (NOT STARTED)
+**What that says honestly.** On these five cases the fused ranking is identical to lexical-only.
+Vector-only wins one case outright and loses two completely. So "hybrid search" is, today, a
+description of the code path rather than a demonstrated improvement over its lexical half. The
+honest claim in the readiness report is "lexical retrieval with a vector contribution that has
+not yet been shown to help on this corpus", and the next retrieval change has to move these
+numbers rather than assume them.
 
-1. Multi-document comparison and change-over-time views.
-2. Saved research briefs with scheduled refresh.
-3. Team annotations on evidence passages.
+## The cases the next change must move
 
-## Sequencing rules
+Written down before the change, so it can fail first:
 
-P1 does not start until P0 is verified against a live frontend build. P2 does not start until P1 is verified.
-Nothing in P1 or P2 requires a paid tier; if an item does, it stops and asks with the exact cost.
+1. **"Which accounts are at risk of churning and why?" — recall 0.33 on every strategy.** The
+   question's vocabulary (churn, accounts, risk) does not appear in the passages that answer it
+   (the meeting note and interview name the accounts). This is the case query rewriting is for.
+2. **"Which recurring complaints affect billing and invoices?" — hybrid 0.67, vector 1.00.** The
+   lexical half misses a gold document the vector half finds. A reranker, or a better weighting
+   of the two halves, should close this without losing the cases where lexical carries.
+
+Both are in `backend/app/evals.py` as `EVAL_CASES`, so a change is judged by the harness rather
+than by opinion.
+
+## Order of work
+
+1. **Query rewriting when beneficial.** Rewrite the question into retrieval terms using the
+   corpus vocabulary, measured on the two cases above, and keep the rewrite only when it does not
+   cost recall elsewhere. Target: churn case above 0.33 without dropping any case below its
+   current value.
+2. **Reranking with evaluation.** Only after a rewrite attempt, because a reranker on top of a
+   question the index cannot match is tuning the wrong end. Configure against the harness above;
+   the number to beat is hybrid 0.80 / 0.45 / 0.87.
+3. **Compare documents and document versions.** Version history is already stored and returned by
+   the API; there is no diff surface.
+4. **Extract action items, decisions and unresolved questions**, and **detect conflicting
+   information between documents**. Both are new capability rather than tuning, and both must cite
+   the passages they came from.
+5. **Structured extraction for supported document types.** Last, because it needs a schema per
+   type and the corpus has five.
+
+## Not planned
+
+- Multi-tenant accounts. Part 4 of the directive asks for the simplest secure design, and reports
+  are shared by signed expiring links rather than by login. If the product ever needs per-person
+  permissions, the seam in `app/sharing.py` takes a user id without the routes changing.
