@@ -197,3 +197,29 @@ Two failure modes a value scan has, both checked now rather than assumed:
 
 Hyphens are allowed inside key bodies on purpose, so `sk-proj-` style keys match; a pattern
 without them misses every one of them.
+
+## How the deployed dashboard will be verified, and the hash trap (14 Dec 2026, 08:33 IST)
+
+Comparing a locally built bundle hash against the live one is only valid when both builds used
+the same environment. On Vite the API base is inlined into the JS at build time, so a plain
+`npm run build` and Vercel's build of the same commit produce different JS hashes for identical
+source. A mismatch there is not evidence that the deploy failed.
+
+**What the bundle names in this document came from:** `vercel pull --yes --environment=production`
+then `vercel build --prod`, which pulls the production environment before building. That is the
+valid hash method, and the recorded names are `assets/index-szzOjDHx.js` and
+`assets/index-Bc5JHtGf.css`. The CSS hash is stable across environments anyway, because nothing is
+inlined into it.
+
+**What will be used first after a deploy, because it works regardless of environment:** content
+markers. Fetch the live bundle and grep it for strings that exist only in the newest commits:
+
+    curl -s https://prodintel-analyst.vercel.app/assets/index-<hash>.js | grep -c "undated"
+    curl -s https://prodintel-analyst.vercel.app/assets/index-<hash>.js | grep -c "Saved searches"
+
+Both strings were added in this batch (`undated` labels a citation with no date, and the saved
+searches card is new). Zero of either means the live build is older than the batch, whatever the
+deployment object says.
+
+Invalid and not to be used: hashing a plain `npm run build` output and treating a mismatch with
+the live hash as a failed deploy.
