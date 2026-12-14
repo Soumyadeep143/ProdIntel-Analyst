@@ -797,6 +797,11 @@ button.health-row:hover { background: rgba(151, 168, 194, 0.05); }
     /* The bar keeps its 60px height only for the subtitle it no longer shows: without it the
        bar is 44px, which gives the composer back the room its last control row needs. */
     .appbar { height: 44px; }
+    /* At 320x568 the thread is a 120px window. The empty-state icon and the paragraph were
+       enough to push the heading off the bottom edge, so the first thing a reader saw was a
+       heading cut in half. The example questions are the useful content here, and the heading
+       repeats the composer placeholder. */
+    .thread .empty-icon, .thread .empty p { display: none; }
   }
   .composer .textarea { min-height: 40px; }
   /* The controls wrap rather than scrolling sideways: a row that scrolls cuts the last control

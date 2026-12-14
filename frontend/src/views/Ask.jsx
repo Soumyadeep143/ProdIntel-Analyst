@@ -87,7 +87,15 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
     return () => clearInterval(timer)
   }, [pending])
 
+  const threadRef = useRef(null)
   useEffect(() => {
+    // With no question asked yet, the top of the thread is what a reader needs: the thread
+    // mounting already scrolled 449px into the suggestion list put the first suggestion above
+    // the visible box. Only a conversation scrolls to its end.
+    if (messages.length === 0 && !pending) {
+      if (threadRef.current) threadRef.current.scrollTop = 0
+      return
+    }
     endRef.current?.scrollIntoView({ block: 'end', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
   }, [messages, pending])
 
@@ -420,7 +428,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
             </button>
           }
         />
-        <div className="thread">
+        <div className="thread" ref={threadRef}>
           {messages.length === 0 ? (
             <div className="stack" style={{ gap: 14 }}>
               <EmptyState icon="search" title="Ask a question about your product evidence">
