@@ -24,6 +24,27 @@ Per-case recall, hybrid / lexical / vector:
 | Which accounts are at risk of churning and why? | 0.33 | 0.33 | 0.33 |
 | What is the plan for late EU notification digests? | 1.00 | 1.00 | 1.00 |
 
+**Why the fused score equals lexical.** Measured by scoring both halves separately: a lexical hit
+contributes up to 0.65 (BM25 normalised by the top score), while a vector hit contributes 0.35
+times a cosine, and the hashed-token cosines here land between 0.1 and 0.3, so the vector half
+contributes about 0.03 to 0.10. Documents found only by the vector half therefore score an order
+of magnitude below any lexical hit and can never enter the top four. The best vector-only fused
+score per case was 0.046, 0.034, 0.048, 0.050 and 0.000, against lexical leaders of 0.65 to 0.76.
+It is a scale problem, not a ranking problem.
+
+**The experiment that followed.** Rank fusion (`hybrid_rrf`, weights 0.65 / 0.35 over ranks with
+k = 60) was added and measured, because ranks are scale-free:
+
+| strategy | recall | precision | MRR |
+| --- | --- | --- | --- |
+| score fusion (shipped) | 0.80 | 0.45 | 0.87 |
+| rank fusion (RRF) | 0.80 | 0.45 | **1.00** |
+
+Per case, RRF fixes the billing-complaints case (0.67 to 1.00) and **costs** the search-timeout
+case (1.00 to 0.67). The rule in this file is that no case may drop, so RRF is implemented, tested
+and available as a strategy but **not** the default. k = 10 was also tried and gave identical
+figures, so the trade is not a k artefact.
+
 **What that says honestly.** On these five cases the fused ranking is identical to lexical-only.
 Vector-only wins one case outright and loses two completely. So "hybrid search" is, today, a
 description of the code path rather than a demonstrated improvement over its lexical half. The

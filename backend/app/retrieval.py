@@ -20,7 +20,8 @@ from app.store import Store, tokenize
 
 # Fusion weights: lexical precision is the stronger signal for support and
 # engineering text, the term vector softens ranking when wording differs.
-STRATEGIES = ("hybrid", "lexical", "vector")
+STRATEGIES = ("hybrid", "hybrid_rrf", "lexical", "vector")
+RRF_K = 60
 BM25_WEIGHT = 0.65
 VECTOR_WEIGHT = 0.35
 # A vector-only match below this cosine is noise (unrelated documents score
@@ -112,7 +113,21 @@ class Retriever:
         top_bm25 = max((hit["score"] for hit in bm25), default=0.0) or 1.0
         scores: dict[str, float] = {}
         payload: dict[str, dict] = {}
-        if strategy in ("hybrid", "lexical"):
+        if strategy == "hybrid_rrf":
+            # Rank fusion instead of score fusion. The measured problem with the weighted sum is
+            # scale: a BM25 hit contributes up to 0.65 while a vector hit contributes 0.35 times a
+            # cosine that is typically 0.1 to 0.3, so a document found only by the vector half
+            # lands an order of magnitude below any lexical hit and can never enter the top k.
+            # Ranks are scale-free, so both halves can actually compete.
+            for rank, hit in enumerate(bm25, start=1):
+                scores[hit["chunk_id"]] = BM25_WEIGHT / (RRF_K + rank)
+                payload[hit["chunk_id"]] = hit
+            for rank, hit in enumerate(vector, start=1):
+                if hit["score"] <= 0:
+                    continue
+                scores[hit["chunk_id"]] = scores.get(hit["chunk_id"], 0.0) + VECTOR_WEIGHT / (RRF_K + rank)
+                payload.setdefault(hit["chunk_id"], hit)
+        elif strategy in ("hybrid", "lexical"):
             for hit in bm25:
                 scores[hit["chunk_id"]] = BM25_WEIGHT * (hit["score"] / top_bm25)
                 payload[hit["chunk_id"]] = hit

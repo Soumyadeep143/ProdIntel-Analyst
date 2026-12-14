@@ -83,12 +83,13 @@ def test_the_fused_ranking_is_measured_against_its_halves(client):
     response = client.post("/api/evals/run", params={"compare": "true", "k": 4})
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body["strategies"]) == {"hybrid", "lexical", "vector"}
+    assert set(body["strategies"]) == {"hybrid", "hybrid_rrf", "lexical", "vector"}
     for run in body["strategies"].values():
         assert run["cases"] == 5
         assert 0.0 <= run["mean_recall"] <= 1.0
         assert 0.0 <= run["mean_precision"] <= 1.0
-    assert set(body["hybrid_minus"]) == {"lexical", "vector"}
+    assert set(body["hybrid_minus"]) == {"hybrid", "lexical", "vector"}
+    assert body["hybrid_minus"]["hybrid"]["recall"] != 0 or body["hybrid_minus"]["hybrid"]["mrr"] != 0
     assert len(body["per_case_recall"]) == 5
     assert "not answer quality" in body["note"]
 
