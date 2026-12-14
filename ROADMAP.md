@@ -85,6 +85,16 @@ background ingestion. Cold start of the model measured 0.14 s from a warm local 
 the first embed and about 2.5 ms per further embed; the model download on a cold instance is the
 part not measured here.
 
+**The path is built and dry-run works.** `python -m app.reembed --dry-run` reports
+`would_embed: 21, already: 0, backend: BAAI/bge-small-en-v1.5, dim: 384, complete: false` on the
+local store and writes nothing; `--write` fills a second vector column (`vec_v2`, `vector(384)` in
+Postgres) and records the backend in `meta`. Reads move to the new column only when every chunk
+has one, and a half-migrated store falls back to the old column rather than mixing vectors in one
+ranking, which is tested. `EMBEDDING_BACKEND=hashed` is the rollback: the old vectors are never
+overwritten. The model is baked into the Docker image at build time rather than fetched on first
+boot, and while it is resident an ingest above `INGEST_MAX_MB_WITH_MODEL` (2 MB) is refused with a
+503 that says why.
+
 **Cost and re-embedding path, before anything changes.** Swapping the default means: an
 `onnxruntime` plus model dependency in `backend/requirements.txt` (about 130 MB of model, fetched at
 build or baked into the image), embedding at ingest instead of hashing (fastembed on CPU is roughly
