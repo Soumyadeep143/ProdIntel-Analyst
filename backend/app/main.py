@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal, Optional
 
 from app.sharing import Report, Requester, decide
-from app.compare import compare_documents
+from app.compare import compare_documents, compare_versions
 from app.conflicts import find_conflicts
 from app.extract import SYSTEM_PROMPT, build_prompt, parse_items
 from app.coverage import coverage_report
@@ -650,6 +650,27 @@ def conflicts(min_shared: int = Query(default=3, ge=2, le=20),
 class CompareRequest(BaseModel):
     left_id: str = Field(min_length=1, max_length=120)
     right_id: str = Field(min_length=1, max_length=120)
+
+
+@app.get("/api/documents/{doc_id}/versions", tags=["Documents"], summary="Version history")
+def document_versions(doc_id: str):
+    store = get_store()
+    if not store.get_document(doc_id):
+        raise HTTPException(status_code=404, detail=f"No such document: {doc_id}.")
+    return {"document_id": doc_id, "items": store.list_document_versions(doc_id)}
+
+
+@app.post("/api/documents/{doc_id}/versions/compare", tags=["Documents"],
+          summary="Compare two versions of one document")
+def compare_versions_route(doc_id: str, left: int = Query(ge=1), right: int = Query(ge=1)):
+    store = get_store()
+    older = store.get_document_version(doc_id, left)
+    newer = store.get_document_version(doc_id, right)
+    missing = [str(version) for version, doc in ((left, older), (right, newer)) if not doc]
+    if missing:
+        raise HTTPException(status_code=404,
+                            detail=f"No stored version {', '.join(missing)} of {doc_id}.")
+    return compare_versions(older, newer)
 
 
 @app.post("/api/compare", tags=["Documents"], summary="Compare two documents")

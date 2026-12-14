@@ -137,9 +137,9 @@ than by opinion.
 3. **Compare documents and document versions.** Document-to-document comparison is built:
    `POST /api/compare` returns shared terms, terms unique to each side, numbers present in one and
    not the other, and a line diff, deterministically and with no model involved. Version-to-version
-   comparison needs stored bodies per version, which the store does not keep today: re-index
-   replaces the body, so the older text is gone. That half is a `document_versions` table written on
-   re-index, and it is not done.
+   comparison is now possible too: a re-index writes the body it replaces into `document_versions`,
+   so `GET /api/documents/{id}/versions` lists them and the compare route diffs two stored versions.
+   Neither has a UI yet, which is the remaining work on this item.
 4. **Extract action items, decisions and unresolved questions**, and **detect conflicting
    information between documents**. Both are new capability rather than tuning, and both must cite
    the passages they came from.

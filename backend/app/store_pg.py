@@ -157,6 +157,15 @@ CREATE TABLE IF NOT EXISTS collection_documents (
 );
 CREATE INDEX IF NOT EXISTS idx_collection_docs_doc ON collection_documents(document_id);
 
+CREATE TABLE IF NOT EXISTS document_versions (
+    document_id text NOT NULL,
+    version     integer NOT NULL,
+    title       text,
+    body        text,
+    created_at  text NOT NULL,
+    PRIMARY KEY (document_id, version)
+);
+
 CREATE TABLE IF NOT EXISTS saved_searches (
     id             text PRIMARY KEY,
     name           text NOT NULL,
@@ -256,6 +265,18 @@ class PostgresStore:
                  _vector_literal(embed(f"{title} {' '.join(tags)} {text}")))
             )
         with self.conn() as c, c.cursor() as cur:
+            if bump_version:
+                cur.execute("SELECT version, title, body FROM documents WHERE id = %s", (doc_id,))
+                previous = cur.fetchone()
+                if previous and previous["body"] != body:
+                    cur.execute(
+                        """INSERT INTO document_versions
+                           (document_id, version, title, body, created_at) VALUES (%s, %s, %s, %s, %s)
+                           ON CONFLICT (document_id, version) DO UPDATE SET
+                             title = EXCLUDED.title, body = EXCLUDED.body,
+                             created_at = EXCLUDED.created_at""",
+                        (doc_id, previous["version"], previous["title"], previous["body"], utc_now()),
+                    )
             cur.execute("DELETE FROM chunks WHERE doc_id = %s", (doc_id,))
             cur.execute(
                 """
@@ -306,6 +327,42 @@ class PostgresStore:
         if deleted:
             self.close_ingest_jobs_for_document(doc_id, "Document was deleted")
         return deleted
+
+    def list_document_versions(self, doc_id: str) -> list[dict]:
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(
+                """SELECT document_id, version, title, length(body) AS characters, created_at
+                   FROM document_versions WHERE document_id = %s ORDER BY version DESC""",
+                (doc_id,),
+            )
+            rows = cur.fetchall()
+            cur.execute(
+                "SELECT version, title, length(body) AS characters FROM documents WHERE id = %s",
+                (doc_id,),
+            )
+            current = cur.fetchone()
+        items = [dict(row) for row in rows]
+        if current:
+            items.insert(0, {"document_id": doc_id, "version": current["version"],
+                             "title": current["title"], "characters": current["characters"],
+                             "created_at": None, "current": True})
+        return items
+
+    def get_document_version(self, doc_id: str, version: int) -> Optional[dict]:
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(
+                "SELECT id, title, body, version, chunk_count FROM documents WHERE id = %s", (doc_id,)
+            )
+            current = cur.fetchone()
+            if current and current["version"] == version:
+                return dict(current)
+            cur.execute(
+                """SELECT document_id AS id, title, body, version FROM document_versions
+                   WHERE document_id = %s AND version = %s""",
+                (doc_id, version),
+            )
+            row = cur.fetchone()
+        return dict(row) if row else None
 
     def set_document_status(self, doc_id: str, status: str) -> bool:
         """Move a document through the ingestion lifecycle.

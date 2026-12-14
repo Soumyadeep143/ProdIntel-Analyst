@@ -207,6 +207,15 @@ class Store:
                     score    REAL
                 );
 
+                CREATE TABLE IF NOT EXISTS document_versions (
+                    document_id TEXT NOT NULL,
+                    version     INTEGER NOT NULL,
+                    title       TEXT,
+                    body        TEXT,
+                    created_at  TEXT NOT NULL,
+                    PRIMARY KEY (document_id, version)
+                );
+
                 CREATE TABLE IF NOT EXISTS saved_searches (
                     id             TEXT PRIMARY KEY,
                     name           TEXT NOT NULL,
@@ -328,6 +337,38 @@ class Store:
         if "since_days" not in columns:
             c.execute("ALTER TABLE saved_searches ADD COLUMN since_days INTEGER")
 
+    def list_document_versions(self, doc_id: str) -> list[dict]:
+        with self.conn() as c:
+            rows = c.execute(
+                """SELECT document_id, version, title, length(body) AS characters, created_at
+                   FROM document_versions WHERE document_id = ? ORDER BY version DESC""",
+                (doc_id,),
+            ).fetchall()
+            current = c.execute(
+                "SELECT version, title, length(body) AS characters FROM documents WHERE id = ?",
+                (doc_id,),
+            ).fetchone()
+        items = [dict(row) for row in rows]
+        if current:
+            items.insert(0, {"document_id": doc_id, "version": current["version"],
+                             "title": current["title"], "characters": current["characters"],
+                             "created_at": None, "current": True})
+        return items
+
+    def get_document_version(self, doc_id: str, version: int) -> Optional[dict]:
+        with self.conn() as c:
+            current = c.execute(
+                "SELECT id, title, body, version, chunk_count FROM documents WHERE id = ?", (doc_id,)
+            ).fetchone()
+            if current and current["version"] == version:
+                return {**dict(current), "id": doc_id}
+            row = c.execute(
+                """SELECT document_id AS id, title, body, version FROM document_versions
+                   WHERE document_id = ? AND version = ?""",
+                (doc_id, version),
+            ).fetchone()
+        return dict(row) if row else None
+
     def set_document_status(self, doc_id: str, status: str) -> bool:
         """Move a document through the ingestion lifecycle.
 
@@ -359,6 +400,18 @@ class Store:
         with self.conn() as c:
             c.execute("DELETE FROM chunks_fts WHERE doc_id = ?", (doc_id,))
             c.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+            if bump_version:
+                previous = c.execute(
+                    "SELECT version, title, body FROM documents WHERE id = ?", (doc_id,)
+                ).fetchone()
+                if previous and previous["body"] != body:
+                    # Keep the text that is about to be replaced. Without this a re-index destroys
+                    # the only copy, which is why version comparison had nothing to diff.
+                    c.execute(
+                        """INSERT OR REPLACE INTO document_versions
+                           (document_id, version, title, body, created_at) VALUES (?, ?, ?, ?, ?)""",
+                        (doc_id, previous["version"], previous["title"], previous["body"], utc_now()),
+                    )
             c.execute(
                 """
                 INSERT INTO documents (id, source_type, title, body, author, created_at, tags,
