@@ -81,7 +81,10 @@ for (const viewport of VIEWPORTS) {
         overview: '.kpi-value',
         knowledge: '.table tbody tr, .doc-row, [data-doc]',
         analytics: '.kpi-value, .stat-value',
-        system: '.kpi-value, .stat-value, .metric-value',
+        // The System view has no KPI tiles: it renders definition lists (.kv) of health
+        // values. The old signal waited out its 45s timeout on a page that had been showing
+        // data for 3 seconds, which read as a failure of the page rather than of the check.
+        system: '.kv dd, .kpi-value, .stat-value, .metric-value',
       }
       const signal = DATA_SIGNALS[view] || null
       await page.waitForFunction((selector) => {

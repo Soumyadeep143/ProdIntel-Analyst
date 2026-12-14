@@ -89,3 +89,29 @@ Two changes came out of this, because the mistake was in the method rather than 
    failure is 1, an invalid run is 2, and they can no longer be read as each other.
 2. The rule for every audit from here: pin the API the build points at, and state it in the row.
    An audit that does not say which API answered is not evidence about the UI.
+
+## The four stale views, re-audited (14 Dec 2026, 08:30 IST)
+
+Against a locally built artifact served on localhost with a local API on 127.0.0.1:8123, at
+390x844, 768x1024 and 1440x900:
+
+| View | Result |
+| --- | --- |
+| Overview | 3 of 3 pass: no overflow, no small tap targets, no console errors, no failed requests, data loaded |
+| Research | 3 of 3 pass, same checks |
+| Analytics | pass at 390x844 and 1440x900, same checks |
+| System | **failed the audit first, and the audit was wrong** |
+
+The System row is the one worth reading. The audit reported `FAIL (no data)` after 57 seconds,
+while `/api/health` answered in 12 ms and `/api/system/info` in 177 ms. A direct probe of the page
+showed it had rendered real data within three seconds: "Overall degraded, Database ok · 21 indexed
+chunks, Version 2.0.0, Uptime 0 min", no console errors. The audit's data signal for that view
+looked for KPI tiles (`.kpi-value`, `.stat-value`, `.metric-value`) and the System view has none:
+it renders definition lists of health values.
+
+Fixed the signal to `.kv dd` (keeping the old selectors as fallbacks). System now passes 3 of 3 at
+0 to 0.3 seconds per viewport.
+
+That is the second time tonight a check has reported a failure that was the check's own fault, the
+first being the blocked-API artefact. Both had the same shape: the check's idea of "the thing
+worked" did not match the thing, and the number it printed was read as a statement about the page.
