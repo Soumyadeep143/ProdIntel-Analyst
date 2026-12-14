@@ -1,7 +1,7 @@
 # ProdIntel API inventory
 
 Generated from the application itself on 14 Dec 2026, not from memory: the route list below is
-the output of enumerating `app.routes` in `backend/app/main.py`, 39 endpoints across 10 groups.
+the output of enumerating `app.routes` in `backend/app/main.py`, 40 endpoints across 10 groups.
 
 **Global behaviour that applies to every row unless stated otherwise**
 
@@ -50,6 +50,7 @@ the output of enumerating `app.routes` in `backend/app/main.py`, 39 endpoints ac
 | Saved evidence | `/api/saved-evidence` | GET/POST | none | write | 404 when the document id is not in the corpus | `test_collections.py` | VERIFIED live |
 | Forget saved evidence | `/api/saved-evidence/{id}` | DELETE | none | write | 404 unknown | `test_collections.py` | VERIFIED live |
 | Compare two documents | `/api/compare` | POST | none | read | 404 for an unknown id, 422 for the same document twice | `test_compare.py` | IMPLEMENTED, local |
+| Extract action items, decisions and open questions | `/api/extract` | POST | key if set; 12/min/IP | read | 404 unknown document; the model's failure code is passed through | `test_extract.py` (stubbed model) | IMPLEMENTED, local |
 | Documents that disagree on a figure | `/api/conflicts` | GET | none | read of up to 200 documents | n/a (deterministic scan) | `test_conflicts.py` | IMPLEMENTED, local |
 | Read a report | `/api/reports/{query_id}` | GET | session header; closed share policy | read | 403 with one body for missing and forbidden alike | `test_sharing.py` | VERIFIED live |
 | Share a report | `/api/reports/{query_id}/share` | POST | session header; closed policy | none yet | 403 "sharing is not enabled" | `test_sharing.py` | BLOCKED on the sharing decision |

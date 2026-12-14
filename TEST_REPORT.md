@@ -28,6 +28,11 @@ node qa/viewport-audit.mjs <baseUrl> <outDir>      # 12 viewports, needs Playwri
 | `test_coverage.py` | the coverage measure, the three retrieval strategies, the comparison endpoint |
 | `test_sharing.py` | the sharing seam, deny-by-default, the report routes refusing alike |
 | `test_embedding.py` | embedder selection, unknown backend refused, state visible in system info |
+| `test_compare.py` | document comparison: shared and unique terms, figures that differ, identical documents, the two refusals |
+| `test_conflicts.py` | pairs that share a subject and disagree on a figure, identical figures not reported, the scan reporting its scope |
+| `test_extract.py` | action items, decisions and open questions; a quote that is not in the document is dropped and counted; a non-JSON reply is reported rather than guessed |
+| `test_reembed.py` | dry run writes nothing, a write migrates every chunk, a half-migrated store falls back to the old column |
+| `test_ingest_guard.py` | the 503 guard while the embedding model is resident |
 | `test_limits.py` | per-IP windows, the API key gate, the instance-wide hourly ceiling |
 | `test_migration.py` | additive column migrations on an existing database |
 | `test_store_parity.py` | SQLite and Postgres stores expose the same methods |
@@ -98,6 +103,18 @@ Recorded because a test report that only shows green is not a test report:
   mini app; the test app gained the route.
 - The compare endpoint's delta baseline was keyed by name and skipped the wrong strategy; the
   baseline is now named explicitly.
+
+## Which green ticks depend on a real provider
+
+- **Tested against a stub, not a live model:** `/api/extract` (action items, decisions, open
+  questions) is exercised with a replaced `llm.complete`, so what is verified is the parsing, the
+  grounding rule that drops an unquotable item, and the endpoint's error handling. Whether the real
+  model produces good items is not verified by any test here.
+- **Tested against the live provider:** `/api/query` was exercised end to end against Groq on the
+  deployed backend (status ok, six citations, a real answer), and `/api/research` by its job
+  lifecycle. Those are the only model paths with live evidence.
+- Everything else in this report is deterministic: store, retrieval, filters, coverage, comparison,
+  conflicts, limits, sharing.
 
 ## Not covered, honestly
 

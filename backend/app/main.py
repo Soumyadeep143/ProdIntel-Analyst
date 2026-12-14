@@ -23,6 +23,7 @@ from typing import Any, Literal, Optional
 from app.sharing import Report, Requester, decide
 from app.compare import compare_documents
 from app.conflicts import find_conflicts
+from app.extract import SYSTEM_PROMPT, build_prompt, parse_items
 from app.coverage import coverage_report
 from app.embedding import build_embedder, embedding_status
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -613,6 +614,28 @@ def _requester(request: Request) -> Requester:
         user_id=request.headers.get("X-User-Id"),
         presented_token=request.headers.get("X-Share-Token"),
     )
+
+
+class ExtractRequest(BaseModel):
+    document_id: str = Field(min_length=1, max_length=120)
+
+
+@app.post("/api/extract", tags=["Documents"], summary="Action items, decisions and open questions")
+def extract(payload: ExtractRequest):
+    store = get_store()
+    document = store.get_document(payload.document_id)
+    if not document:
+        raise HTTPException(status_code=404, detail=f"No such document: {payload.document_id}.")
+    try:
+        result = llm.complete(
+            [{"role": "system", "content": SYSTEM_PROMPT},
+             {"role": "user", "content": build_prompt(document)}],
+            max_tokens=900,
+            temperature=0.0,
+        )
+    except LLMError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+    return parse_items(result["text"], document)
 
 
 @app.get("/api/conflicts", tags=["Documents"], summary="Documents that disagree on a figure")
