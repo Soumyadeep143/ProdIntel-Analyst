@@ -3,6 +3,7 @@ import { api } from '../api.js'
 import Icon from '../components/icons.jsx'
 import Markdown from '../lib/markdown.jsx'
 import { answerReport, reportFilename } from '../lib/report.js'
+import { formatCoverage } from '../lib/coverage.js'
 import { Badge, Banner, Card, CardHeader, EmptyState, ErrorState, Sheet, Skeleton, Spinner } from '../components/ui.jsx'
 import { ms, relativeTime, sourceLabel, truncate } from '../lib/format.js'
 
@@ -249,6 +250,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
         model: result.model,
         latency: result.latency_ms,
         usage: result.usage,
+        coverage: result.coverage || null,
         at: new Date().toISOString(),
       }])
       if (result.citations?.length) openCitation(result.citations[0])
@@ -260,6 +262,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
         text: null,
         error: { code: err.code, message: err.message },
         citations,
+        coverage: err.payload?.coverage || null,
         at: new Date().toISOString(),
       }])
       if (citations.length) openCitation(citations[0])
@@ -478,6 +481,16 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
                           <Icon name="download" size={12} /> Report
                         </button>
                       </div>
+                      {formatCoverage(message.coverage) ? (
+                        <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+                          <Badge tone={formatCoverage(message.coverage).tone} title={formatCoverage(message.coverage).caveat}>
+                            {formatCoverage(message.coverage).label}
+                          </Badge>
+                          <span className="tiny faint" style={{ flex: 1 }}>
+                            {formatCoverage(message.coverage).summary}
+                          </span>
+                        </div>
+                      ) : null}
                       {message.citations.length ? (
                         <div className="cite-chips">
                           {message.citations.map((citation) => (
@@ -520,6 +533,16 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
                               <span>{citation.id}</span>
                             </button>
                           ))}
+                        </div>
+                      ) : null}
+                      {formatCoverage(message.coverage) ? (
+                        <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+                          <Badge tone={formatCoverage(message.coverage).tone} title={formatCoverage(message.coverage).caveat}>
+                            {formatCoverage(message.coverage).label}
+                          </Badge>
+                          <span className="tiny faint" style={{ flex: 1 }}>
+                            {formatCoverage(message.coverage).summary}
+                          </span>
                         </div>
                       ) : null}
                     </div>

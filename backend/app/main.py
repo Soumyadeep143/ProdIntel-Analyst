@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal, Optional
 
 from app.sharing import Report, Requester, decide
+from app.coverage import coverage_report
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -896,6 +897,7 @@ def query(request: QueryRequest):
             "model": None,
             "latency_ms": latency,
             "usage": None,
+            "coverage": coverage_report(request.question, [], None, store.counts()["documents"]),
             "message": (
                 "No documents in the knowledge base match this question. Upload a document or "
                 "re-seed the sample corpus, then try again."
@@ -928,6 +930,7 @@ def query(request: QueryRequest):
                 "error": exc.to_dict(),
                 "status": "llm_error",
                 "citations": citations,
+                "coverage": coverage_report(request.question, citations, None, store.counts()["documents"]),
                 "message": "Evidence was found, but the language model could not produce an answer.",
             },
         )
@@ -938,14 +941,18 @@ def query(request: QueryRequest):
         request.question, request.session_id, result["text"], result["model"], latency, citations,
         tokens_in=usage.get("prompt_tokens"), tokens_out=usage.get("completion_tokens"),
     )
+    answer_text = normalize_citations(result["text"])
     return {
         "status": "ok",
-        "answer": normalize_citations(result["text"]),
+        "answer": answer_text,
         "citations": citations,
         "model": result["model"],
         "latency_ms": latency,
         "usage": usage,
         "message": None,
+        # Measured retrieval, not a confidence claim: what came back, what the answer used,
+        # and how much of the question's wording the passages contain.
+        "coverage": coverage_report(request.question, citations, answer_text, store.counts()["documents"]),
     }
 
 
