@@ -22,6 +22,7 @@ from typing import Any, Literal, Optional
 
 from app.sharing import Report, Requester, decide
 from app.compare import compare_documents
+from app.conflicts import find_conflicts
 from app.coverage import coverage_report
 from app.embedding import build_embedder, embedding_status
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -612,6 +613,15 @@ def _requester(request: Request) -> Requester:
         user_id=request.headers.get("X-User-Id"),
         presented_token=request.headers.get("X-Share-Token"),
     )
+
+
+@app.get("/api/conflicts", tags=["Documents"], summary="Documents that disagree on a figure")
+def conflicts(min_shared: int = Query(default=3, ge=2, le=20),
+              limit: int = Query(default=20, ge=1, le=100)):
+    store = get_store()
+    documents = store.list_documents(limit=200)["items"]
+    full = [store.get_document(doc["id"]) for doc in documents]
+    return find_conflicts([doc for doc in full if doc], min_shared=min_shared, limit=limit)
 
 
 class CompareRequest(BaseModel):
