@@ -223,3 +223,34 @@ deployment object says.
 
 Invalid and not to be used: hashing a plain `npm run build` output and treating a mismatch with
 the live hash as a failed deploy.
+
+## Correction: a local build is never the proof (14 Dec 2026, 08:34 IST)
+
+The section above names local bundle hashes as "the comparison point for the next deploy check".
+That is now superseded. Two projects have shown that a rebuild of the same commit in a clean
+worktree produces different bytes: different bundle filename, different lazy chunk, with the API
+base not inlined at all. The cause is dependency resolution drift between builds, not environment
+inlining, and it means no local build is reproducible enough to be evidence.
+
+**What counts as proof, in order:**
+
+1. **Content markers.** A string that exists only in the commit believed to be deployed, grepped
+   out of the served bundle. Reproducible by anyone, at any time, with no build:
+       curl -s https://prodintel-analyst.vercel.app/assets/index-<hash>.js | grep -c "undated"
+       curl -s https://prodintel-analyst.vercel.app/assets/index-<hash>.js | grep -c "Saved searches"
+   Both were added in this batch. Limit to keep in mind: a marker cannot see a string the code
+   assembles at run time, so grep the literal as the bundle would contain it.
+2. **Served-versus-served bytes.** No build involved: the bytes the production alias serves
+   compared with the bytes the immutable deployment URL serves, which shows the alias points at
+   that deployment. Combined with the commit status on that deployment, that gives commit to
+   deployment to alias.
+3. **Local build bytes: corroboration only.** `vercel pull --environment=production` plus
+   `vercel build --prod` is the closest local approximation and may match, but it must not be the
+   proof in a readiness row.
+
+**A mismatch is not evidence either.** A local build that differs from the served bytes says
+nothing about whether the deploy landed.
+
+**Status of this project's rows:** no readiness row rests on a local-versus-live byte match,
+because nothing of this batch has built on Vercel. The recorded hashes stay in the document as
+corroboration and are labelled as such here.
