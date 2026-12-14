@@ -237,3 +237,19 @@ health 200) and the share routes answer on it:
 The frontend that shows a share link is **not deployed**: Vercel refused the build with
 `api-deployments-free-per-day` (100 records per rolling 24 hours, account-wide, `remaining: 0`,
 reset 2026-12-15T02:52:37Z). Live dashboard is still 724dcba.
+
+## Both halves are live, on evidence (14 Dec 2026, 11:33 IST)
+
+- **Frontend:** `prodintel-analyst.vercel.app` serves commit `30071eb` (deployment
+  `dpl_jZ64ygXdEMT1jtESEFwX2ybeBDda`). Verified by content markers on the served bundle
+  (`undated` and `Saved searches`, both only in this batch), by served-versus-served bytes
+  matching between the alias and the immutable deployment URL, and by a viewport audit run
+  against the live URL rather than a local build.
+- **Backend:** `prodintel-analyst.onrender.com` serves the same commit family, verified by the
+  share routes that exist only in it: `LINK_REFUSAL` text on `/api/shared/documents/<token>`,
+  403 on `/api/reports/{id}/shares`, 405 on `DELETE /api/shares/<id>`.
+- **P1 sharing** is therefore verified end to end on the deployment: mint, list, revoke and
+  expiry against real Postgres, and the routes answering on the live API. What is still missing
+  is only the UI that shows a share link; the feature is API-only.
+- **Rows that stay blocked:** CI, on a workflow-scoped GitHub credential; the four P2 items
+  (comparison UI, extraction UI, query rewriting) which are built only as far as the API.

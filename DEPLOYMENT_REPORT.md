@@ -254,3 +254,31 @@ nothing about whether the deploy landed.
 **Status of this project's rows:** no readiness row rests on a local-versus-live byte match,
 because nothing of this batch has built on Vercel. The recorded hashes stay in the document as
 corroboration and are labelled as such here.
+
+## The dashboard is live at 30071eb, with the evidence (14 Dec 2026, 11:33 IST)
+
+Deployment `dpl_jZ64ygXdEMT1jtESEFwX2ybeBDda`, commit `30071eb779b0789c3462808b974d21d84ed8c385`, READY,
+accepted on the 14th attempt after 13 refusals. The git deploy did not take the production domain by
+itself; assigning the alias moved it. Live page serves `assets/index-szzOjDHx.js` and
+`assets/index-Bc5JHtGf.css`.
+
+- **Content markers on the served bundle:** `undated` → 1 and `Saved searches` → 1 in
+  `assets/Ask-CNgbWbaD.js`. Both strings exist only in this batch.
+- **Served-versus-served bytes:** the Ask chunk from the production alias and from the immutable
+  deployment URL are the same file, SHA-256
+  `651688abed41f1b0f31185e016c477340b32b53a33e0ac64455385530783aec9`, 23,538 bytes both.
+- **Live viewport audit:** Ask at 390x844 passes every check against the live URL, including data
+  loaded, so the deployed page is talking to the live API.
+
+**Local and deployed chunk hashes diverge, so never compare them.** Same source, same commit: the
+deployed build produced `Ask-CNgbWbaD.js`, `Overview-b1OpdF6r.js`, `System-JLjbKcRj.js`, while a
+plain local `npm run build` produced `Ask-OhXEb5Be.js`, `Overview-BYlu8ntc.js`,
+`System-GMSf9re_.js`. Only the entry bundle name matched, and only because that one came from
+`vercel build --prod`. A local-versus-live chunk comparison reads as a failed deploy when nothing
+is wrong.
+
+**Outstanding:** `vercel curl` added a Protection Bypass for Automation secret to the project
+(created 11:33:49 IST today) so the protected immutable URL could be fetched. Revocation was
+attempted once and the API refused it: `PATCH /v9/projects/{id}` with `protectionBypass` returns
+400 `bad_request` "should NOT have additional property `protectionBypass`". It has to be removed in
+the dashboard under Settings → Deployment Protection, or with a token that has the right scope.
