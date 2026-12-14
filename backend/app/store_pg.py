@@ -68,6 +68,9 @@ CREATE TABLE IF NOT EXISTS chunks (
     vec         vector(%(dim)s)
 );
 CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id);
+-- The second vector column, added beside the first so a re-embed never overwrites the vectors a
+-- running deployment is still reading. Reads switch only when this column is complete.
+ALTER TABLE chunks ADD COLUMN IF NOT EXISTS vec_v2 vector(384);
 CREATE INDEX IF NOT EXISTS idx_chunks_fts ON chunks USING gin (to_tsvector('english', search_text));
 
 CREATE TABLE IF NOT EXISTS queries (
@@ -190,6 +193,7 @@ class PostgresStore:
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
         self._lock = threading.RLock()
+        self._embedder = None
         self.pool = ConnectionPool(
             conninfo=database_url,
             min_size=1,
@@ -401,18 +405,59 @@ class PostgresStore:
                 return []
             return [dict(row) for row in cur.fetchall()]
 
+    def set_embedder(self, embedder) -> None:
+        self._embedder = embedder
+
+    def embedding_state(self) -> dict:
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS n FROM chunks")
+            total = cur.fetchone()["n"]
+            cur.execute("SELECT COUNT(*) AS n FROM chunks WHERE vec_v2 IS NOT NULL")
+            migrated = cur.fetchone()["n"]
+            cur.execute("SELECT value FROM meta WHERE key = 'embedding_backend'")
+            row = cur.fetchone()
+        backend = (row["value"] if row else "") or getattr(self._embedder, "name", "hashed-tokens")
+        return {
+            "backend": backend,
+            "dim": getattr(self._embedder, "dim", 256),
+            "chunks": total,
+            "migrated": migrated,
+            "complete": bool(total) and migrated == total,
+        }
+
+    def reembed_chunks(self, embedder, dry_run: bool = True) -> dict:
+        state = self.embedding_state()
+        if dry_run:
+            return {"dry_run": True, "would_embed": state["chunks"], "already": state["migrated"],
+                    "backend": getattr(embedder, "name", "unknown"),
+                    "dim": getattr(embedder, "dim", 0), "complete": state["complete"]}
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute("SELECT id, text FROM chunks")
+            rows = cur.fetchall()
+            for row in rows:
+                vector = embedder.embed(row["text"])
+                cur.execute("UPDATE chunks SET vec_v2 = %s::vector WHERE id = %s",
+                            (_vector_literal(vector), row["id"]))
+            cur.execute("INSERT INTO meta(key, value) VALUES ('embedding_backend', %s) "
+                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                        (getattr(embedder, "name", "unknown"),))
+        return {"dry_run": False, "embedded": len(rows), **self.embedding_state()}
+
     def vector_search(self, query: str, limit: int = 40) -> list[dict]:
-        query_vec = embed(query)
+        state = self.embedding_state()
+        column = "vec_v2" if state["complete"] else "vec"
+        query_vec = self._embedder.embed(query)
         if not any(query_vec):
             return []
         literal = _vector_literal(query_vec)
         with self.conn() as c, c.cursor() as cur:
             cur.execute(
                 """
-                SELECT id AS chunk_id, doc_id, idx, text, 1 - (vec <=> %s::vector) AS score
-                FROM chunks WHERE vec IS NOT NULL
-                ORDER BY vec <=> %s::vector LIMIT %s
-                """,
+                SELECT id AS chunk_id, doc_id, idx, text,
+                       1 - ({column} <=> %s::vector) AS score
+                FROM chunks WHERE {column} IS NOT NULL
+                ORDER BY {column} <=> %s::vector LIMIT %s
+                """.format(column=column),
                 (literal, literal, limit),
             )
             rows = [dict(row) for row in cur.fetchall()]

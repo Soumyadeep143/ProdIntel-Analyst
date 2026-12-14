@@ -117,6 +117,7 @@ class Store:
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
         self._lock = threading.RLock()
+        self._embedder = None
         self._init_schema()
 
     # ------------------------------------------------------------------ infra
@@ -288,6 +289,7 @@ class Store:
             )
             self._migrate_lifecycle_columns(c)
             self._migrate_saved_search_columns(c)
+            self._migrate_embedding_columns(c)
 
     # ------------------------------------------------------------- documents
     def _migrate_lifecycle_columns(self, c) -> None:
@@ -307,6 +309,13 @@ class Store:
             c.execute("ALTER TABLE documents ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
         if "updated_at" not in columns:
             c.execute("ALTER TABLE documents ADD COLUMN updated_at TEXT")
+
+    def _migrate_embedding_columns(self, c) -> None:
+        """A second vector column, so a re-embed never overwrites the vectors a running
+        deployment is still reading. Reads switch only when the new column is complete."""
+        columns = {row["name"] for row in c.execute("PRAGMA table_info(chunks)").fetchall()}
+        if "vec_v2" not in columns:
+            c.execute("ALTER TABLE chunks ADD COLUMN vec_v2 BLOB")
 
     def _migrate_saved_search_columns(self, c) -> None:
         """A saved search keeps the date window it was saved with.
@@ -520,13 +529,57 @@ class Store:
                             "score": -float(row["rank"]), "text": row["text"], "idx": row["idx"]})
         return results
 
+    def set_embedder(self, embedder) -> None:
+        self._embedder = embedder
+
+    def embedding_state(self) -> dict:
+        with self.conn() as c:
+            total = c.execute("SELECT COUNT(*) AS n FROM chunks").fetchone()["n"]
+            migrated = c.execute(
+                "SELECT COUNT(*) AS n FROM chunks WHERE vec_v2 IS NOT NULL"
+            ).fetchone()["n"]
+            marker = c.execute("SELECT value FROM meta WHERE key = 'embedding_backend'").fetchone()
+        backend = (marker["value"] if marker else "") or getattr(self._embedder, "name", "hashed-tokens")
+        return {
+            "backend": backend,
+            "dim": getattr(self._embedder, "dim", 256),
+            "chunks": total,
+            "migrated": migrated,
+            "complete": bool(total) and migrated == total,
+        }
+
+    def reembed_chunks(self, embedder, dry_run: bool = True) -> dict:
+        """Recompute every chunk vector with a different embedder.
+
+        Writes to vec_v2 only. With dry_run it reports the counts and writes nothing, so the
+        decision to migrate is made on numbers rather than on hope.
+        """
+        state = self.embedding_state()
+        if dry_run:
+            return {"dry_run": True, "would_embed": state["chunks"], "already": state["migrated"],
+                    "backend": getattr(embedder, "name", "unknown"),
+                    "dim": getattr(embedder, "dim", 0), "complete": state["complete"]}
+        with self.conn() as c:
+            rows = c.execute("SELECT id, text FROM chunks").fetchall()
+            for row in rows:
+                vector = embedder.embed(row["text"])
+                c.execute("UPDATE chunks SET vec_v2 = ? WHERE id = ?",
+                          (array("f", vector).tobytes(), row["id"]))
+            c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('embedding_backend', ?)",
+                      (getattr(embedder, "name", "unknown"),))
+        return {"dry_run": False, "embedded": len(rows), **self.embedding_state()}
+
     def vector_search(self, query: str, limit: int = 40) -> list[dict]:
-        query_vec = embed(query)
+        state = self.embedding_state()
+        column = "vec_v2" if state["complete"] else "vec"
+        query_vec = self._embedder.embed(query)
         if not any(query_vec):
             return []
         scored: list[tuple[float, sqlite3.Row]] = []
         with self.conn() as c:
-            rows = c.execute("SELECT id AS chunk_id, doc_id, idx, text, vec FROM chunks").fetchall()
+            rows = c.execute(
+                f"SELECT id AS chunk_id, doc_id, idx, text, {column} AS vec FROM chunks"
+            ).fetchall()
         for row in rows:
             stored = array("f")
             stored.frombytes(row["vec"] or b"")

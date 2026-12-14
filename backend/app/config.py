@@ -84,6 +84,11 @@ class Settings:
     # Which embedder produces the vectors: "hashed" (shipped, no dependency) or "bge" (a real
     # model, measured better, about 240 MB resident). The default stays hashed until the app
     # path reproduces the standalone measurement.
+    # While the embedding model is resident, an ingest above this size is refused with a 503
+    # rather than risking the instance being killed mid-write. 0 disables the guard.
+    ingest_max_mb_with_model: int = field(
+        default_factory=lambda: _env_int("INGEST_MAX_MB_WITH_MODEL", 2)
+    )
     embedding_backend: str = field(default_factory=lambda: os.environ.get("EMBEDDING_BACKEND", "hashed").strip() or "hashed")
     # The whole instance's allowance of model calls per hour, across every caller. A per-IP
     # window cannot stop a script with many addresses; this can. 0 disables it (tests).

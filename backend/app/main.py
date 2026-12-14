@@ -22,7 +22,7 @@ from typing import Any, Literal, Optional
 
 from app.sharing import Report, Requester, decide
 from app.coverage import coverage_report
-from app.embedding import embedding_status
+from app.embedding import build_embedder, embedding_status
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field, field_validator
 from app import __version__, ingest_queue
 from app.agents import run_research
 from app.config import settings
-from app.limits import RequestLimitsMiddleware, describe_limits
+from app.limits import RequestLimitsMiddleware, describe_limits, ingest_memory_guard
 from app.evals import compare_strategies, run_evaluation
 from app.llm import LLMError, llm
 from app.retrieval import STRATEGIES, Retriever, context_block
@@ -123,6 +123,7 @@ async def lifespan(app: FastAPI):
     booted_at = utc_now()
     store = build_store(settings)
     app.state.store = store
+    store.set_embedder(build_embedder(settings.embedding_backend))
     backend = getattr(store, "backend", "sqlite")
     logger.info("Storage backend: %s", backend)
     # Falling back to SQLite is legitimate locally and wrong on a deployed instance: the disk
@@ -707,6 +708,12 @@ async def upload_document(
         raise HTTPException(status_code=422, detail="No file was sent.")
     started = time.perf_counter()
     limit = settings.max_upload_mb * 1024 * 1024
+    # A large ingest while the embedding model is resident is how a 512 MB instance gets killed
+    # mid-write. Refuse it with a reason instead.
+    guarded = ingest_memory_guard(getattr(file, "size", None) or 0,
+                                 settings.embedding_backend, settings.ingest_max_mb_with_model)
+    if guarded:
+        raise HTTPException(status_code=503, detail=guarded)
     content = await file.read(limit + 1)
     if len(content) > limit:
         raise HTTPException(

@@ -1,26 +1,69 @@
-# Security review — ProdIntel Analyst
+# ProdIntel security review
 
-Scope: the deployed dashboard and API as they exist on 13 Dec 2026. This is a code and configuration
-review with targeted live checks. **It is not a penetration test and no third-party audit has been done.**
+Reviewed 14 Dec 2026 against the deployed service, not against intentions. Each row says what is
+enforced, where it is enforced, and how it was checked.
 
-## What was reviewed and what was found
+## What is enforced today
 
-| Area | Finding | Status |
-| --- | --- | --- |
-| Public API abuse | No authentication by design, and every answer spends model tokens. Per-IP sliding window added: 120 req/min generally, 12/min on the five endpoints that call the model or write the index, 429 with `Retry-After`. Optional `X-API-Key` (or Bearer) gate on those endpoints. | Fixed |
-| Upload handling | Extension allow-list, `MAX_UPLOAD_MB` cap enforced before parsing, empty/short-text rejection, duplicate rejection by content hash. Files are parsed as text only; nothing is executed. | Reviewed, adequate |
-| Injection through retrieved content | Model output and document text are rendered as React elements. `tests/markdown.test.jsx` asserts that `<script>` and `<img onerror>` in model output are escaped, not rendered. | Verified by test |
-| CORS | `ALLOWED_ORIGINS` restricted to the production dashboard. A preview origin is refused, observed during local testing. | Reviewed |
-| Secrets | `GROQ_API_KEY`, `DATABASE_URL`, `API_KEY` live in platform environment variables only. `grep` of the built bundle finds no key material. No secret is in the repository. | Reviewed |
-| Transport | HTTPS only on both hosts; the API is reached over TLS from the dashboard. | Reviewed |
-| Error disclosure | Errors return `{error:{code,message}}` without stack traces. Provider errors keep their status and message but not the key. | Reviewed |
-| Rate limit bypass | The client key is the first `X-Forwarded-For` hop, which a client can spoof if it reaches the app without a proxy. Render terminates the connection and sets the header, so spoofing requires bypassing Render. Worth re-checking if the API is ever moved behind another proxy. | Known limitation |
-| Data deletion | Deleting a document removes its chunks in the same transaction path; verified at the database by test and on the deployed Postgres instance. | Verified |
-| Dependency surface | React, Vite, FastAPI, psycopg, pypdf. No auth library, no ORM, no session store. `npm audit` and `pip-audit` were **not** run in this pass. | Not measured |
-| HTTP security headers | `frontend/vercel.json` now sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, `Permissions-Policy`, and immutable caching for hashed assets. Deliberately **no Content-Security-Policy yet**: a CSP that is wrong breaks the page, and it cannot be verified without a deployment. | Configured, unverified until the next deployment |
-| Multi-user authorization | Not applicable: there are no accounts. If accounts are added (P1), every document and history row needs an owner column and every query a scope check. | Not applicable today |
+| Control | Where it lives | Checked how | Status |
+| --- | --- | --- | --- |
+| Workspace isolation for questions | `Retriever.search`, inside the retrieval path | a two-document collection answered only from those documents, with leak tests in `test_collections.py` | VERIFIED live |
+| Date and metadata filters cannot be bypassed by the interface | same place as the scope | unit tests call the API directly, not the UI | VERIFIED local |
+| Per-IP request limits | `RequestLimitsMiddleware` | 429 with `rate_limited` and a retry-after; 120/min general, 12/min on model-calling paths | VERIFIED live (`/api/system/info`) |
+| Instance-wide model-call ceiling | same middleware, one key for the whole instance | five requests from five different addresses against a ceiling of three: 200, 200, 200, 429, 429, and `/health` still answers | VERIFIED local, live after deploy |
+| Optional API key gate on expensive paths | same middleware | 401 `api_key_required` when `API_KEY` is set; not set on this deployment | IMPLEMENTED, not enabled |
+| Upload validation | `/api/documents/upload` | extension allow-list, `MAX_UPLOAD_MB` 10, 413 on oversize, 415 on extension, 409 on duplicate bytes | VERIFIED live |
+| Deletion removes chunks and vectors | store delete path | chunk rows asserted gone in the store test and in a live delete | VERIFIED live |
+| Report access refusal | `app/sharing.py` + report routes | owner reads own report; a different session gets 403; an unknown id gets a byte-identical 403 | VERIFIED live |
+| CORS restricted | `ALLOWED_ORIGINS` on Render | two deployed origins plus localhost; a third origin is refused by the browser | VERIFIED live |
+| No secrets in the frontend bundle | build | the bundle contains only `VITE_API_BASE_URL`; the model key and `DATABASE_URL` are server-side environment variables | reviewed |
+| Secrets never in the repository | repository | `.env` is not tracked; tokens are held in the user's vault and fetched per use | reviewed |
+| No private data behind a public URL | reports | a report is readable only by the session that asked, and sharing is closed by default | VERIFIED live |
+| Storage durability is visible | `/api/health`, `/api/system/info`, boot log | `database.backend` on every health call; a startup warning when the store is a non-durable local disk | VERIFIED live |
 
-## Deliberate non-goals
+## What is absent, and the risk it carries
 
-No login wall on the demo, because there are no accounts and no personal data. That decision is recorded in
-PRODUCT_REQUIREMENTS.md and must be revisited the moment accounts exist.
+1. **No authentication anywhere.** Every read endpoint is public. For a portfolio deployment of a
+   sample corpus that is a deliberate choice, and it is only defensible because the corpus is
+   sample data. If real business documents were ever ingested here, this would be the first thing
+   to fix, and the sharing seam already takes a user id so the routes would not change.
+2. **Model spend is capped but not free.** The instance ceiling is 300 model calls per hour; at
+   the time of writing that is the only thing standing between a stranger and the owner's Groq
+   bill. A global ceiling is a blunt instrument: one determined caller can exhaust an hour of
+   capacity for everyone. The alternative, an API key, would break the public demo.
+3. **No dependency vulnerability scanning and no secret scanning in CI.** Both are one workflow
+   step away, but the workflow itself is blocked on token scope, so neither runs.
+4. **No CSRF concern exists yet** because there are no cookies and no sessions; the day sessions
+   arrive, this becomes a real control to add rather than a checkbox.
+5. **No audit log for sensitive operations.** Deletion and re-index are recorded in the ingest job
+   history, but there is no append-only record of who did what, because there is no "who".
+6. **No encryption at rest under our control.** Data lives in Supabase Postgres, which encrypts at
+   rest at the platform level; the application does not add field-level encryption.
+7. **Logs can contain question text.** The application logs route names and errors, and query text
+   is stored in the `queries` table by design. If the corpus ever held customer documents, the
+   question text would be as sensitive as the documents.
+
+## Prompt-injection surface
+
+The corpus is data, not instruction. The answer prompt places retrieved passages in a user
+message under an "Evidence:" heading, and the system prompt tells the model to answer only from
+those passages and to cite ids. That reduces but does not remove the risk: a document containing
+instructions could still steer an answer. There is no instruction-following guard beyond the
+system prompt, and no test that injects a hostile document. This is a known gap rather than a
+mitigation.
+
+## Controls that were checked by breaking them
+
+- With the API stopped, the Ask view shows error toasts naming the reason rather than empty cards,
+  so a failure is visible instead of looking like an empty corpus.
+- With a report id that does not exist, the route answers exactly like one the caller may not
+  read, so the endpoint cannot be used to enumerate reports.
+- With a question scoped to a two-document collection, the answer cited only those two documents.
+
+## Recommendations, in order
+
+1. Add the CI workflow (tests, lint, build) and then a dependency audit step, once the token scope
+   allows workflow files.
+2. If the corpus ever holds real documents: add the signed-link sharing as the only access path,
+   add an audit log, and move question text out of the primary database or add a retention job.
+3. Add a hostile-document injection test to the answer path before claiming the prompt is safe.

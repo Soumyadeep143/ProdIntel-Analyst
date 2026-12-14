@@ -17,7 +17,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from typing import Iterable
+from typing import Iterable, Optional
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -188,3 +188,22 @@ def describe_limits(general_limit: int, expensive_limit: int, api_key_required: 
 
 def parse_paths(raw: Iterable[str]) -> frozenset[str]:  # pragma: no cover - helper for callers
     return frozenset(item.strip() for item in raw if item.strip())
+
+
+def ingest_memory_guard(size_bytes: int, embedding_backend: str = "hashed",
+                        limit_mb: int = 0) -> Optional[str]:
+    """Refuse a large ingest while the embedding model is resident.
+
+    The model costs about 240 MB, which on a 512 MB instance leaves a thin margin; an ingest that
+    loads a large document into memory on top of that is how an instance gets killed mid-write
+    with no explanation. A 503 that says why is the better failure.
+    """
+    if embedding_backend not in ("bge",) or limit_mb <= 0:
+        return None
+    if size_bytes <= limit_mb * 1024 * 1024:
+        return None
+    return (
+        "This deployment is running the embedding model in memory, so ingests above "
+        f"{limit_mb} MB are temporarily refused (503) to keep the service up. Split the file or "
+        "try again later."
+    )

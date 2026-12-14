@@ -67,8 +67,11 @@ class BgeEmbedder:
         return self._model
 
     def embed(self, text: str) -> array:
-        vector = next(iter(self._load().embed([text or ""])))
-        return array("f", [float(value) for value in vector])
+        vector = [float(value) for value in next(iter(self._load().embed([text or ""])))]
+        # The store scores with a dot product, which is only a cosine for unit vectors. fastembed
+        # does not guarantee normalisation, so normalise here rather than assume it.
+        norm = sum(value * value for value in vector) ** 0.5 or 1.0
+        return array("f", [value / norm for value in vector])
 
 
 def build_embedder(backend: str = "hashed") -> Embedder:
