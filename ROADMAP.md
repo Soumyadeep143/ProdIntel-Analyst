@@ -68,6 +68,23 @@ named as the target.
 Measured standalone in the sandbox with `fastembed`, not through the application: the numbers
 describe the embedding, not the shipped retrieval path.
 
+**Measured cost, on this sandbox.** Resident memory of the API process, from `/proc/<pid>/status`
+`VmRSS`:
+
+| state | RSS |
+| --- | --- |
+| API running, hashed embedder, SQLite | 65 MB |
+| after `import fastembed` | 80 MB |
+| after loading bge-small-en-v1.5 | **305 MB** |
+| first embed, then steady | 306 MB |
+| quantized variant of the same model | 304 MB (no saving: onnxruntime's arena dominates) |
+
+The model costs about 240 MB on top of the app. On a 512 MB free Render instance that leaves
+roughly 200 MB of headroom, workable but thin for a service that also handles 10 MB uploads and
+background ingestion. Cold start of the model measured 0.14 s from a warm local cache, 0.01 s for
+the first embed and about 2.5 ms per further embed; the model download on a cold instance is the
+part not measured here.
+
 **Cost and re-embedding path, before anything changes.** Swapping the default means: an
 `onnxruntime` plus model dependency in `backend/requirements.txt` (about 130 MB of model, fetched at
 build or baked into the image), embedding at ingest instead of hashing (fastembed on CPU is roughly
