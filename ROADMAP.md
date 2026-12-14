@@ -45,6 +45,38 @@ case (1.00 to 0.67). The rule in this file is that no case may drop, so RRF is i
 and available as a strategy but **not** the default. k = 10 was also tried and gave identical
 figures, so the trade is not a k artefact.
 
+**Normalising the vector half makes it worse, measured.** `hybrid_norm` divides the vector
+contribution by its own top score so both halves are on a 0 to 1 scale. Result: recall 0.67,
+precision 0.35, MRR 0.85, with the search-timeout case collapsing from 1.00 to 0.33. Scale alone
+was not the problem; making weak cosines louder amplifies noise, which is what a bag of hashed
+words produces.
+
+**A real embedding model does clear the bar (measured standalone, not yet in the app).**
+BAAI/bge-small-en-v1.5 through `fastembed`, embedded over the same 21 documents, vector-only,
+top 4, same five gold cases:
+
+| vector source | recall | precision | MRR |
+| --- | --- | --- | --- |
+| hashed tokens (shipped) | 0.47 | 0.30 | 0.60 |
+| bge-small-en-v1.5 | **0.93** | **0.55** | **0.90** |
+
+Per case against the shipped hybrid: billing-complaints 0.67 to 1.00, search-timeout 1.00 to 1.00,
+release-2.5 1.00 to 1.00, churn 0.33 to 0.67, EU digests 1.00 to 1.00. **No case drops**, which is
+the bar this file set. It also finds INT-03 for the churn question, which is the case the roadmap
+named as the target.
+
+Measured standalone in the sandbox with `fastembed`, not through the application: the numbers
+describe the embedding, not the shipped retrieval path.
+
+**Cost and re-embedding path, before anything changes.** Swapping the default means: an
+`onnxruntime` plus model dependency in `backend/requirements.txt` (about 130 MB of model, fetched at
+build or baked into the image), embedding at ingest instead of hashing (fastembed on CPU is roughly
+10 to 30 ms per chunk at this size, so the 848 KB ingest measured earlier would add seconds, not
+minutes), a `VECTOR_DIM` change from the hashed 256 to 384, and a re-embed of every document in
+both stores. The re-embed is a migration with a version marker: write new vectors under a new
+column or table, keep the old ones until the new count matches the chunk count, and only then
+switch reads. Not done, and not to be done without that migration written first.
+
 **What that says honestly.** On these five cases the fused ranking is identical to lexical-only.
 Vector-only wins one case outright and loses two completely. So "hybrid search" is, today, a
 description of the code path rather than a demonstrated improvement over its lexical half. The

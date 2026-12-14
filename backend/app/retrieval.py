@@ -20,7 +20,7 @@ from app.store import Store, tokenize
 
 # Fusion weights: lexical precision is the stronger signal for support and
 # engineering text, the term vector softens ranking when wording differs.
-STRATEGIES = ("hybrid", "hybrid_rrf", "lexical", "vector")
+STRATEGIES = ("hybrid", "hybrid_norm", "hybrid_rrf", "lexical", "vector")
 RRF_K = 60
 BM25_WEIGHT = 0.65
 VECTOR_WEIGHT = 0.35
@@ -113,7 +113,20 @@ class Retriever:
         top_bm25 = max((hit["score"] for hit in bm25), default=0.0) or 1.0
         scores: dict[str, float] = {}
         payload: dict[str, dict] = {}
-        if strategy == "hybrid_rrf":
+        if strategy == "hybrid_norm":
+            # The same weighted sum as "hybrid", with the vector half normalised by its own top
+            # score so both halves are on a 0 to 1 scale before the weights apply. This is the
+            # direct fix for the measured scale problem: unnormalised cosines of 0.1 to 0.3 gave
+            # the vector half a ceiling of about 0.10 against lexical's 0.65.
+            top_vector = max((hit["score"] for hit in vector), default=0.0) or 1.0
+            for hit in bm25:
+                scores[hit["chunk_id"]] = BM25_WEIGHT * (hit["score"] / top_bm25)
+                payload[hit["chunk_id"]] = hit
+            for hit in vector:
+                contribution = VECTOR_WEIGHT * max(hit["score"], 0.0) / top_vector
+                scores[hit["chunk_id"]] = scores.get(hit["chunk_id"], 0.0) + contribution
+                payload.setdefault(hit["chunk_id"], hit)
+        elif strategy == "hybrid_rrf":
             # Rank fusion instead of score fusion. The measured problem with the weighted sum is
             # scale: a BM25 hit contributes up to 0.65 while a vector hit contributes 0.35 times a
             # cosine that is typically 0.1 to 0.3, so a document found only by the vector half

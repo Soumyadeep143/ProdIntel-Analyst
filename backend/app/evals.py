@@ -92,8 +92,8 @@ def compare_strategies(retriever: Retriever, k: int = 4) -> dict:
     it does not win.
     """
     runs = {strategy: run_evaluation(retriever, k=k, strategy=strategy)
-            for strategy in ("hybrid", "hybrid_rrf", "lexical", "vector")}
-    baseline = "hybrid_rrf"
+            for strategy in ("hybrid", "hybrid_norm", "hybrid_rrf", "lexical", "vector")}
+    baseline = "hybrid_norm"
     hybrid = runs[baseline]
     deltas = {}
     for name, run in runs.items():
