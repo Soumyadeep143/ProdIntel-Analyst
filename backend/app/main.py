@@ -18,9 +18,11 @@ import uuid
 import zipfile
 import xml.etree.ElementTree as ET
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 
-from app.sharing import Report, Requester, decide
+from app.sharing import (Report, Requester, ShareGrant, decide, grant_from_row, hash_token,
+                         mint_token, parse_stamp, policy_from_settings)
 from app.compare import compare_documents, compare_versions
 from app.conflicts import find_conflicts
 from app.extract import SYSTEM_PROMPT, build_prompt, parse_items
@@ -445,6 +447,81 @@ def reindex_document(doc_id: str):
     }
 
 
+@app.post("/api/documents/{doc_id}/share", tags=["Documents"],
+          summary="Mint a share link for one document")
+def share_document(doc_id: str, request: Request, payload: Optional[ShareRequest] = None):
+    """A document link is the same mechanism as a report link: same table, same expiry,
+    same revocation. Only the scope differs."""
+    document = get_store().get_document(doc_id)
+    if not document:
+        raise HTTPException(status_code=404, detail=f"No such document: {doc_id}.")
+    owner = document.get("session_id")
+    if not owner:
+        raise HTTPException(
+            status_code=403,
+            detail="This document was indexed without a session, so it has no owner to share it.",
+        )
+    if owner != _requester(request).session_id:
+        logger.info("Share of document %s refused: not the owner", doc_id)
+        raise HTTPException(status_code=403, detail=REPORT_REFUSAL["detail"])
+    return _mint_link("document", doc_id, request, payload)
+
+
+@app.get("/api/documents/{doc_id}/shares", tags=["Documents"],
+         summary="List the live links for one document")
+def list_document_shares(doc_id: str, request: Request):
+    document = get_store().get_document(doc_id)
+    if not document:
+        raise HTTPException(status_code=404, detail=f"No such document: {doc_id}.")
+    owner = document.get("session_id")
+    if not owner or owner != _requester(request).session_id:
+        raise HTTPException(status_code=403, detail=REPORT_REFUSAL["detail"])
+    items = get_store().list_share_grants(scope="document", target_id=doc_id)
+    now = datetime.now(timezone.utc)
+    for item in items:
+        expires = parse_stamp(item.get("expires_at"))
+        item["active"] = bool(not item.get("revoked_at") and (expires is None or now < expires))
+    return {"items": items, "count": len(items)}
+
+
+@app.get("/api/shared/documents/{token}", tags=["Sharing"],
+         summary="Read a document through its share link")
+def read_shared_document(token: str):
+    grant = get_store().find_share_grant_by_token_hash(hash_token(token))
+    if not grant or grant.get("scope") != "document":
+        raise HTTPException(status_code=404, detail=LINK_REFUSAL["detail"])
+    link_grant = ShareGrant(
+        mode="link",
+        created_at=parse_stamp(grant.get("created_at")) or datetime.now(timezone.utc),
+        expires_at=parse_stamp(grant.get("expires_at")),
+        revoked_at=parse_stamp(grant.get("revoked_at")),
+        token_hash=hash_token(token),
+    )
+    readable, reason = decide(Report(id=grant["target_id"], grants=(link_grant,)),
+                              Requester(presented_token=token), policy_from_settings())
+    if not readable:
+        logger.info("Shared document %s refused: %s", grant["target_id"], reason)
+        raise HTTPException(status_code=404, detail=LINK_REFUSAL["detail"])
+    document = get_store().get_document(grant["target_id"], include_chunks=True)
+    if not document:
+        raise HTTPException(status_code=404, detail=LINK_REFUSAL["detail"])
+    get_store().touch_share_grant(grant["id"])
+    document.pop("session_id", None)
+    document["shared"] = True
+    return document
+
+
+@app.delete("/api/shares/{grant_id}", tags=["Sharing"], summary="Revoke a share link")
+def revoke_share(grant_id: str, request: Request):
+    grant = get_store().get_share_grant(grant_id)
+    if not grant:
+        raise HTTPException(status_code=404, detail="No such share link.")
+    if not grant.get("created_by_session") or grant["created_by_session"] != _requester(request).session_id:
+        logger.info("Revocation of grant %s refused: not the owner", grant_id)
+        raise HTTPException(status_code=403, detail=REPORT_REFUSAL["detail"])
+    return {"revoked": get_store().revoke_share_grant(grant_id), "id": grant_id}
+
+
 @app.get("/api/documents/{doc_id}", tags=["Documents"], summary="Read one document")
 def get_document(doc_id: str):
     document = get_store().get_document(doc_id, include_chunks=True)
@@ -602,10 +679,69 @@ def delete_saved_evidence(evidence_id: str):
 
 
 # ------------------------------------------------------------------- reports
-# Sharing is not enabled yet: the policy is closed, so the only reader is the session that
-# asked the question. Both routes answer 403 for "no such report" and for "not yours" with
+# A report is readable by the session that asked the question and by anyone holding a live
+# share token for it. Both routes answer 403 for "no such report" and for "not yours" with
 # the same body on purpose: a caller cannot use the difference to learn that a report exists.
 REPORT_REFUSAL = {"detail": "This report is not available to this request."}
+LINK_REFUSAL = {"detail": "This link is not valid. It may have expired or been revoked."}
+
+
+class ShareRequest(BaseModel):
+    """How long the link lives, and a note for the owner's own list. Nothing else."""
+
+    ttl_hours: Optional[int] = Field(default=None, ge=1, le=720)
+    label: Optional[str] = Field(default=None, max_length=120)
+
+
+def _grants(scope: str, target_id: str) -> tuple:
+    # The hash is needed here and only here: this is the reader that decides access.
+    rows = get_store().list_share_grants(scope=scope, target_id=str(target_id), include_hash=True)
+    return tuple(grant_from_row(row) for row in rows)
+
+
+def _owner_session(report: Report, request: Request, what: str, target: str) -> str:
+    """Only the session that created a thing may mint, list or revoke its links."""
+    readable, reason = decide(report, _requester(request), policy_from_settings())
+    if not readable or reason != "owner":
+        logger.info("Share of %s %s refused: %s", what, target, reason)
+        raise HTTPException(status_code=403, detail=REPORT_REFUSAL["detail"])
+    return report.owner_session_id or ""
+
+
+def _mint_link(scope: str, target_id: str, request: Request,
+               payload: Optional[ShareRequest]) -> dict:
+    policy = policy_from_settings()
+    if policy.mode != "link":
+        logger.info("Share of %s %s refused: sharing mode is %s", scope, target_id, policy.mode)
+        raise HTTPException(
+            status_code=403,
+            detail="Sharing is not enabled on this deployment, so no link was created.",
+        )
+    ttl_hours = (payload.ttl_hours if payload and payload.ttl_hours else 0) or int(
+        policy.default_ttl.total_seconds() // 3600
+    )
+    expires_at = (datetime.now(timezone.utc) + timedelta(hours=ttl_hours)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    token = mint_token()
+    grant = get_store().create_share_grant(
+        scope=scope,
+        target_id=str(target_id),
+        token_hash=hash_token(token),
+        expires_at=expires_at,
+        label=(payload.label or "").strip() or None if payload else None,
+        created_by_session=_requester(request).session_id,
+    )
+    logger.info("Minted a %s link for %s %s (grant %s)", scope, scope, target_id, grant["id"])
+    return {
+        "grant": grant,
+        "token": token,
+        "expires_at": expires_at,
+        # The token appears once, here. The API never returns it again.
+        "shared_path": f"/shared/{scope}/{token}",
+        "api_path": f"/api/shared/{scope}s/{token}",
+        "note": "Anyone with this link can read it until it expires or is revoked.",
+    }
 
 
 def _requester(request: Request) -> Requester:
@@ -692,8 +828,9 @@ def read_report(query_id: int, request: Request):
     if not row:
         logger.info("Report %s refused: no such report", query_id)
         raise HTTPException(status_code=403, detail=REPORT_REFUSAL["detail"])
-    report = Report(id=str(query_id), owner_session_id=row.get("session_id"))
-    readable, reason = decide(report, _requester(request))
+    report = Report(id=str(query_id), owner_session_id=row.get("session_id"),
+                    grants=_grants("report", str(query_id)))
+    readable, reason = decide(report, _requester(request), policy_from_settings())
     if not readable:
         logger.info("Report %s refused: %s", query_id, reason)
         raise HTTPException(status_code=403, detail=REPORT_REFUSAL["detail"])
@@ -705,25 +842,77 @@ def read_report(query_id: int, request: Request):
         "status": row["status"],
         "created_at": row["ts"],
         "citation_count": row["citation_count"],
-        "shared": False,
+        "shared": reason == "link",
     }
 
 
-@app.post("/api/reports/{query_id}/share", tags=["Reports"], summary="Share a report")
-def share_report(query_id: int, request: Request):
+@app.post("/api/reports/{query_id}/share", tags=["Reports"],
+          summary="Mint a share link for a report")
+def share_report(query_id: int, request: Request, payload: Optional[ShareRequest] = None):
     row = get_store().get_query(query_id)
     if not row:
         logger.info("Share of report %s refused: no such report", query_id)
         raise HTTPException(status_code=403, detail=REPORT_REFUSAL["detail"])
-    report = Report(id=str(query_id), owner_session_id=row.get("session_id"))
-    readable, reason = decide(report, _requester(request))
-    if not readable:
-        logger.info("Share of report %s refused: %s", query_id, reason)
+    report = Report(id=str(query_id), owner_session_id=row.get("session_id"),
+                    grants=_grants("report", str(query_id)))
+    _owner_session(report, request, "report", str(query_id))
+    return _mint_link("report", str(query_id), request, payload)
+
+
+@app.get("/api/reports/{query_id}/shares", tags=["Reports"],
+         summary="List the live links for a report")
+def list_report_shares(query_id: int, request: Request):
+    row = get_store().get_query(query_id)
+    if not row:
         raise HTTPException(status_code=403, detail=REPORT_REFUSAL["detail"])
-    raise HTTPException(
-        status_code=403,
-        detail="Sharing is not enabled on this deployment yet, so no link was created.",
+    report = Report(id=str(query_id), owner_session_id=row.get("session_id"),
+                    grants=_grants("report", str(query_id)))
+    _owner_session(report, request, "report", str(query_id))
+    items = get_store().list_share_grants(scope="report", target_id=str(query_id))
+    now = datetime.now(timezone.utc)
+    for item in items:
+        expires = parse_stamp(item.get("expires_at"))
+        item["active"] = bool(
+            not item.get("revoked_at") and (expires is None or now < expires)
+        )
+    return {"items": items, "count": len(items)}
+
+
+# --------------------------------------------------------------- shared links
+# A link is the credential, so a token that is wrong, expired or revoked answers 404: there
+# is nothing to distinguish "no such link" from "not this link".
+@app.get("/api/shared/reports/{token}", tags=["Sharing"],
+         summary="Read a report through its share link")
+def read_shared_report(token: str):
+    grant = get_store().find_share_grant_by_token_hash(hash_token(token))
+    if not grant or grant.get("scope") != "report":
+        raise HTTPException(status_code=404, detail=LINK_REFUSAL["detail"])
+    link_grant = ShareGrant(
+        mode="link",
+        created_at=parse_stamp(grant.get("created_at")) or datetime.now(timezone.utc),
+        expires_at=parse_stamp(grant.get("expires_at")),
+        revoked_at=parse_stamp(grant.get("revoked_at")),
+        token_hash=hash_token(token),
     )
+    report = Report(id=grant["target_id"], grants=(link_grant,))
+    readable, reason = decide(report, Requester(presented_token=token), policy_from_settings())
+    if not readable:
+        logger.info("Shared report %s refused: %s", grant["target_id"], reason)
+        raise HTTPException(status_code=404, detail=LINK_REFUSAL["detail"])
+    row = get_store().get_query(int(grant["target_id"])) if grant["target_id"].isdigit() else None
+    if not row:
+        raise HTTPException(status_code=404, detail=LINK_REFUSAL["detail"])
+    get_store().touch_share_grant(grant["id"])
+    return {
+        "id": row["id"],
+        "question": row["question"],
+        "answer": row["answer"],
+        "model": row["model"],
+        "status": row["status"],
+        "created_at": row["ts"],
+        "citation_count": row["citation_count"],
+        "shared": True,
+    }
 
 
 @app.get("/api/collections", tags=["Collections"], summary="List document collections")
@@ -883,7 +1072,10 @@ async def upload_document(
 
 # --------------------------------------------------------------------- ingest
 @app.post("/api/ingest", tags=["Ingestion"], summary="Ingest documents or the sample corpus")
-def ingest(payload: IngestRequest):
+def ingest(payload: IngestRequest, request: Request):
+    # The session that ingests a document owns it, which is what lets it mint a link for it
+    # later. Documents ingested before this existed have no owner and cannot be shared.
+    ingesting_session = request.headers.get("X-Session-Id") or request.query_params.get("session_id")
     store = get_store()
     if payload.mode == "sample":
         job_id = store.create_ingest_job("sample")
@@ -920,7 +1112,7 @@ def ingest(payload: IngestRequest):
         if not data.get("created_at"):
             data["created_at"] = utc_now()
         try:
-            result = store.upsert_document(data, dataset="api")
+            result = store.upsert_document(data, dataset="api", session_id=ingesting_session)
             documents += 1
             chunks += result["chunks"]
         except Exception as exc:

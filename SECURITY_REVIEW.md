@@ -67,3 +67,25 @@ mitigation.
 2. If the corpus ever holds real documents: add the signed-link sharing as the only access path,
    add an audit log, and move question text out of the primary database or add a retention job.
 3. Add a hostile-document injection test to the answer path before claiming the prompt is safe.
+
+## Share links (14 Dec 2026)
+
+Sharing is signed expiring links, no accounts. What the implementation does, and what it does
+not do yet:
+
+- The token is 32 random bytes from `secrets.token_urlsafe`, returned once at mint time. Only
+  its SHA-256 is stored in `share_grants.token_hash`, so a copy of the database cannot be
+  replayed as a live link. Comparisons use `secrets.compare_digest`.
+- A link carries an expiry (`SHARE_LINK_TTL_HOURS`, default 168, 1 to 720 accepted per mint) and
+  can be revoked; revocation is idempotent and the second attempt reports nothing changed.
+- A wrong, expired or revoked token answers 404 with one body, so the answer never distinguishes
+  "no such link" from "not this link".
+- Minting and listing are owner-only: the session that asked the question owns the report, and
+  the session that ingested a document owns the document. A document indexed without a session
+  refuses to share with a reason rather than falling open.
+- A link is a bearer credential in a URL, so it is readable by anyone who sees the URL, and it
+  will appear in browser history and in any proxy log that records the path. That is the
+  accepted cost of links without accounts; the short default lifetime and revocation are the
+  mitigations. `use_count` and `last_used_at` record that a link was opened, not by whom.
+- Not rate limited yet beyond the app's general public-API limits, and the share routes are not
+  behind `API_KEY`. Worth adding when the UI ships, because a mint loop is cheap for the caller.

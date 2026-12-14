@@ -97,6 +97,15 @@ class Settings:
     )
     # When set, the model-calling and index-writing endpoints require this key.
     api_key: str = field(default_factory=lambda: os.environ.get("API_KEY", "").strip())
+    # Sharing: signed expiring links, no accounts. "link" mints a token per grant and honours
+    # it until it expires or is revoked; "closed" refuses to mint at all. A value this app
+    # does not know falls closed.
+    sharing_mode: str = field(
+        default_factory=lambda: (os.environ.get("SHARING_MODE", "link").strip().lower() or "link")
+    )
+    share_link_ttl_hours: int = field(
+        default_factory=lambda: _env_int("SHARE_LINK_TTL_HOURS", 168)
+    )
     chunk_size: int = field(default_factory=lambda: _env_int("CHUNK_SIZE", 900))
     chunk_overlap: int = field(default_factory=lambda: _env_int("CHUNK_OVERLAP", 150))
     # Uploads at or above this size are indexed in the background and reported as

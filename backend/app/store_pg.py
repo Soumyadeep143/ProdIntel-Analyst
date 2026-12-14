@@ -179,6 +179,23 @@ CREATE TABLE IF NOT EXISTS saved_searches (
 -- Added after saved searches shipped, so existing databases get it here too.
 ALTER TABLE saved_searches ADD COLUMN IF NOT EXISTS since_days integer;
 
+-- Share links. Only the hash of a token is stored: the token itself is shown once, when
+-- it is minted, and cannot be recovered from this table.
+CREATE TABLE IF NOT EXISTS share_grants (
+    id                 text PRIMARY KEY,
+    scope              text NOT NULL,
+    target_id          text NOT NULL,
+    token_hash         text NOT NULL UNIQUE,
+    label              text,
+    created_at         text NOT NULL,
+    created_by_session text,
+    expires_at         text NOT NULL,
+    revoked_at         text,
+    use_count          integer NOT NULL DEFAULT 0,
+    last_used_at       text
+);
+CREATE INDEX IF NOT EXISTS idx_share_grants_target ON share_grants(scope, target_id);
+
 CREATE TABLE IF NOT EXISTS meta (
     key   text PRIMARY KEY,
     value text
@@ -670,6 +687,78 @@ class PostgresStore:
         with self.conn() as c, c.cursor() as cur:
             cur.execute("SELECT * FROM saved_evidence ORDER BY created_at DESC")
             return [dict(row) for row in cur.fetchall()]
+
+    # ---------------------------------------------------------- share grants
+    SHARE_PUBLIC_COLUMNS = (
+        "id, scope, target_id, label, created_at, created_by_session, "
+        "expires_at, revoked_at, use_count, last_used_at"
+    )
+
+    def create_share_grant(self, scope: str, target_id: str, token_hash: str,
+                           expires_at: str, label: Optional[str] = None,
+                           created_by_session: Optional[str] = None) -> dict:
+        grant_id = f"shg-{uuid.uuid4().hex[:12]}"
+        stamp = utc_now()
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(
+                """INSERT INTO share_grants
+                   (id, scope, target_id, token_hash, label, created_at,
+                    created_by_session, expires_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                (grant_id, scope, target_id, token_hash, label, stamp,
+                 created_by_session, expires_at),
+            )
+        return self.get_share_grant(grant_id)
+
+    def get_share_grant(self, grant_id: str, include_hash: bool = False) -> Optional[dict]:
+        columns = "*" if include_hash else self.SHARE_PUBLIC_COLUMNS
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(f"SELECT {columns} FROM share_grants WHERE id = %s", (grant_id,))
+            row = cur.fetchone()
+        return dict(row) if row else None
+
+    def find_share_grant_by_token_hash(self, token_hash: str) -> Optional[dict]:
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(
+                f"SELECT {self.SHARE_PUBLIC_COLUMNS} FROM share_grants WHERE token_hash = %s",
+                (token_hash,),
+            )
+            row = cur.fetchone()
+        return dict(row) if row else None
+
+    def list_share_grants(self, scope: Optional[str] = None,
+                          target_id: Optional[str] = None,
+                          include_hash: bool = False) -> list[dict]:
+        columns = "*" if include_hash else self.SHARE_PUBLIC_COLUMNS
+        sql = f"SELECT {columns} FROM share_grants"
+        clauses, params = [], []
+        if scope:
+            clauses.append("scope = %s")
+            params.append(scope)
+        if target_id:
+            clauses.append("target_id = %s")
+            params.append(target_id)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY created_at DESC"
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            return [dict(row) for row in cur.fetchall()]
+
+    def touch_share_grant(self, grant_id: str) -> None:
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(
+                "UPDATE share_grants SET use_count = use_count + 1, last_used_at = %s WHERE id = %s",
+                (utc_now(), grant_id),
+            )
+
+    def revoke_share_grant(self, grant_id: str) -> bool:
+        with self.conn() as c, c.cursor() as cur:
+            cur.execute(
+                "UPDATE share_grants SET revoked_at = %s WHERE id = %s AND revoked_at IS NULL",
+                (utc_now(), grant_id),
+            )
+            return cur.rowcount > 0
 
     def delete_saved_evidence(self, evidence_id: str) -> bool:
         with self.conn() as c, c.cursor() as cur:

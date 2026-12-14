@@ -1,9 +1,8 @@
-"""One place that decides whether a report may be read by a request.
+"""One place that decides whether a report or a document may be read by a request.
 
-The share feature is not built yet, and the decision the product owner still has to make is
-whether sharing means accounts or signed expiring links. This module exists so that decision
-does not leak into the rest of the app: whatever the answer is, it changes `SharePolicy` and
-`decide`, and every caller keeps asking the same question through `can_read`.
+Sharing is signed expiring links, no accounts: a grant is a row holding the SHA-256 of a
+random token, an expiry and a revocation stamp. Every caller keeps asking the same question
+through `can_read`, so the storage, the routes and the UI cannot drift apart on the rule.
 
 The default is closed. A report that nobody has shared is readable by nobody but the request
 that created it, and a policy this module does not recognise denies rather than falls open.
@@ -11,9 +10,17 @@ that created it, and a policy this module does not recognise denies rather than 
 
 from __future__ import annotations
 
+import hashlib
+import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+
+from app.config import settings
+
+# A token is 32 random bytes. It is shown once, at mint time; only its hash is stored, so a
+# copy of the database does not let anyone read a shared report.
+TOKEN_BYTES = 32
 
 # Who is asking. The app has no accounts today, so a request is identified by the session it
 # came from; when accounts arrive this gains a user id and nothing else has to move.
@@ -33,7 +40,7 @@ class ShareGrant:
     created_at: datetime
     expires_at: Optional[datetime] = None
     revoked_at: Optional[datetime] = None
-    token: Optional[str] = None
+    token_hash: Optional[str] = None
     user_id: Optional[str] = None
 
     def active(self, now: datetime) -> bool:
@@ -54,14 +61,60 @@ class Report:
 
 @dataclass(frozen=True)
 class SharePolicy:
-    """How sharing behaves. `mode` is the open decision; everything else is mechanical."""
+    """How sharing behaves. `mode` is the product decision; everything else is mechanical."""
 
     mode: str = "closed"  # "closed" | "link" | "user"
     default_ttl: timedelta = timedelta(days=7)
     allow_owner_always: bool = True
 
 
-DEFAULT_POLICY = SharePolicy()
+def mint_token() -> str:
+    return secrets.token_urlsafe(TOKEN_BYTES)
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.strip().encode("utf-8")).hexdigest()
+
+
+def policy_from_settings() -> SharePolicy:
+    """The deployment's policy. A mode this app does not know falls closed, not open."""
+    mode = (settings.sharing_mode or "closed").strip().lower()
+    if mode not in {"closed", "link", "user"}:
+        mode = "closed"
+    hours = settings.share_link_ttl_hours
+    if hours <= 0:
+        hours = 168
+    return SharePolicy(mode=mode, default_ttl=timedelta(hours=hours))
+
+
+DEFAULT_POLICY = policy_from_settings()
+
+
+def parse_stamp(value: Optional[str]) -> Optional[datetime]:
+    """Grants are stored as UTC strings ("2026-12-14T02:00:00Z")."""
+    if not value:
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment
+
+
+def grant_from_row(row: dict) -> ShareGrant:
+    """A stored grant row as the policy sees it. The hash stays inside this function."""
+    return ShareGrant(
+        mode="link",
+        created_at=parse_stamp(row.get("created_at")) or datetime.now(timezone.utc),
+        expires_at=parse_stamp(row.get("expires_at")),
+        revoked_at=parse_stamp(row.get("revoked_at")),
+        token_hash=row.get("token_hash"),
+    )
 
 
 def _same(left: Optional[str], right: Optional[str]) -> bool:
@@ -85,8 +138,9 @@ def decide(report: Report, requester: Requester, policy: SharePolicy = DEFAULT_P
         if not grant.active(moment):
             continue
         if policy.mode == "link" and grant.mode == "link":
-            if grant.token and requester.presented_token and grant.token == requester.presented_token:
-                return True, "link"
+            if grant.token_hash and requester.presented_token:
+                if secrets.compare_digest(grant.token_hash, hash_token(requester.presented_token)):
+                    return True, "link"
         if policy.mode == "user" and grant.mode == "user":
             if _same(grant.user_id, requester.user_id):
                 return True, "user"

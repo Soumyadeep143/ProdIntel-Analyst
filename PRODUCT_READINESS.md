@@ -180,3 +180,28 @@ policy returns 403 and changes nothing.
    statuses at all, so an empty array and a build in progress look identical if you only read `state`. Vercel
    also posts for a push's head commit and not for the commits behind it, so a commit inside a push showing
    `pending` with `statuses: []` means nobody reported on it, not that something is running.
+
+## Status change: sharing is built (14 Dec 2026, 07:44 IST)
+
+The row above says shareable reports and document-level permissions are BLOCKED on the sharing
+decision. That decision is made: signed expiring links, no accounts, as PART 4 of the directive
+requires. Both are now built and tested, and the paragraph above needs reading with this in
+place.
+
+- **Shareable reports.** `POST /api/reports/{id}/share` mints a link; the token is returned once
+  and only its SHA-256 is stored. `GET /api/shared/reports/{token}` serves the report and counts
+  the use. `GET /api/reports/{id}/shares` lists the live links for the owner.
+  `DELETE /api/shares/{grant_id}` revokes one.
+- **Document-level permissions, same mechanism.** A grant carries a `scope` ("report" or
+  "document") and a `target_id`. Documents mint and read through the same table and the same
+  expiry and revocation rules: `POST /api/documents/{id}/share`,
+  `GET /api/shared/documents/{token}`.
+- **Owner only.** Minting and listing require the session that owns the thing. A different
+  session gets the same 403 body as a request for a report that does not exist. A wrong, expired
+  or revoked token answers 404, so a guess cannot be told apart from a missing link.
+- **What is not built.** The UI: there is no share button on a report or a document yet, so the
+  feature is reachable through the API only. Nothing is deployed: the frontend build is still
+  blocked by the Vercel build allowance and these commits are batched for the next window.
+- **Not yet verified live.** The tests are 107 passed, 7 skipped against the local stores. The
+  Postgres path is covered by the parity test and by nothing else, exactly as the rest of the
+  Postgres store is, so the first live check of a minted link is owed after the next deploy.
