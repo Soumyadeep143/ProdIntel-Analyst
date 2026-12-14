@@ -149,3 +149,51 @@ That means the packaging risk does not apply here, and no `.vercelignore` was ad
 function whose reach could be narrowed, and adding one would only change which files the static
 upload carries, with no leak path to close. If a server-side route is ever added to this project,
 the first thing to do is re-run this check.
+
+## Credential scan of the shipped artifact (14 Dec 2026, 07:57 IST)
+
+On a Vite project every `VITE_`-prefixed variable is inlined into the client bundle at build
+time, so a credential in one of them is compiled into a file the browser downloads and no
+filename scan will ever see it. `scripts/check_artifact_secrets.py` is the control:
+
+    python3 scripts/check_artifact_secrets.py --selftest
+
+Result on this project's artifact:
+
+- **30 files** in `.vercel/output`, **no `functions` directory**, **0 filePathMap entries**.
+- **1 build-time-public variable**: `VITE_API_BASE_URL`, read from the pulled production
+  environment, not secret-shaped. Names the code reads through `import.meta.env.VITE_*` are
+  listed too, so a variable used but never declared shows up here instead of as a silent
+  undefined in the bundle.
+- **0 credential-shaped values** in the artifact. The patterns are matched on the value, not on a
+  file or variable name: OpenAI and Groq, Anthropic, Google, GitHub, AWS, Slack, JWTs,
+  private-key blocks, Postgres URIs with a password, and Supabase `service_role`. Placeholder
+  lines are ignored.
+- **Selftest: PASS.** A fake `sk-` key planted in a copy of the artifact produced 1 finding that
+  named the planted file, so the control fails when it should. A scan that has never failed is
+  not a control.
+- Repo-wide, every tracked file was scanned for the same shapes: 0 matches. The only tracked
+  env-shaped file is `backend/.env.example`, and its contents are placeholders.
+
+Note for whoever runs this next: `vercel build --prod` does not apply `.vercelignore` (the CLI
+applies it at upload), so a shrinking mapped-file count is not evidence of anything. And
+`vercel link` writes a root `.env.local` holding a `VERCEL_OIDC_TOKEN`; it is gitignored, and it
+was deleted before this scan.
+
+### The scanner was tested against realistic keys, and that changed it (14 Dec 2026, 07:58 IST)
+
+Two failure modes a value scan has, both checked now rather than assumed:
+
+- **A pattern too narrow for a real key.** The selftest plants one realistic key of every provider
+  the scanner claims to detect, none of them containing the word fake or test. On its first run
+  the AWS check reported **MISSED**, and the cause was the planted value, not the pattern: it was
+  one character longer than a real key id, so the trailing word boundary never matched. A planted
+  key that is not exactly the shape a real one has is the same class of mistake as a scan that
+  has never failed. Corrected, and all ten providers are now reported by name.
+- **A placeholder filter wide enough to swallow a true hit.** The filter now skips a value only
+  when a placeholder marker sits within **20 characters** of it, and the selftest proves both
+  directions: a real key on a line that merely mentions a template is still reported, and a key
+  labelled as a placeholder is still skipped.
+
+Hyphens are allowed inside key bodies on purpose, so `sk-proj-` style keys match; a pattern
+without them misses every one of them.
