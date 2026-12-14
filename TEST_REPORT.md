@@ -130,7 +130,7 @@ Recorded because a test report that only shows green is not a test report:
 Until now the six Postgres tests and the four new share-link tests had never executed anywhere:
 they skip without `TEST_DATABASE_URL`, and the deployed instance is the only Postgres this
 project has. That is the difference between a green suite and a verified one, so a throwaway
-database was created on the same server the app uses (`prodintel_sharetests`, pgvector 0.8.2)
+database was created on the same server the app uses (`test_prodintel_sharelinks`, pgvector 0.8.2)
 and the tests were run against it.
 
 **Result: 10 passed in 24.5 s**, covering the store round-trip, lexical and vector retrieval,
@@ -160,5 +160,6 @@ token not reading a report.
 
 **To re-run them.** `TEST_DATABASE_URL` must point at a database the tests may write to; the
 tests create only rows labelled `test-share-*` and delete them afterwards. The throwaway database
-is `prodintel_sharetests` on the app's own server, created with `CREATE DATABASE` plus
-`CREATE EXTENSION vector`. It is empty apart from test rows and can be dropped at any time.
+is `test_prodintel_sharelinks` on the app's own server, created with `CREATE DATABASE` plus
+`CREATE EXTENSION vector`. It is named `test_` so nobody mistakes it for a production resource, holds nothing but
+test rows, and should not be dropped while the Postgres tests depend on it for somewhere to run.
