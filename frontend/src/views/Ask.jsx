@@ -579,7 +579,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
             <textarea
               ref={textareaRef}
               className="textarea"
-              placeholder="Ask about complaints, churn risk, releases, billing…"
+              placeholder="Ask about your evidence…"
               value={input}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={onKeyDown}
@@ -594,7 +594,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
           <div className="composer-controls">
             <span className="composer-hint tiny faint">Enter to send, Shift+Enter for a new line</span>
             <button type="button" className="chip-toggle" onClick={saveCurrent} title="Save this question and its filters">
-              <Icon name="book" size={12} /> Save search
+              <Icon name="book" size={12} /> Save
             </button>
             <button
               type="button"
@@ -603,7 +603,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
               aria-pressed={uploadedOnly}
             >
               <Icon name={uploadedOnly ? 'check' : 'layers'} size={12} />
-              Uploaded only
+              Uploaded
             </button>
             <select
               className="select"
@@ -612,7 +612,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
               onChange={(event) => setSourceType(event.target.value)}
               aria-label="Filter by source type"
             >
-              <option value="">Any source type</option>
+              <option value="">Any source</option>
               {(sourceTypes || []).map((item) => (
                 <option key={item.source_type} value={item.source_type}>
                   {sourceLabel(item.source_type)} ({item.count})
@@ -641,7 +641,7 @@ export default function Ask({ sessionId, onNewSession, sourceTypes, notify, onOp
                 onChange={(event) => setMeta(event.target.value)}
                 aria-label="Filter by author or tag"
               >
-                <option value="">Any author or tag</option>
+                <option value="">Any author</option>
                 {facets.authors.length ? (
                   <optgroup label="Author">
                     {facets.authors.map((author) => (

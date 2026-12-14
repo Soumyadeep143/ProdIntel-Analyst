@@ -778,17 +778,24 @@ button.health-row:hover { background: rgba(151, 168, 194, 0.05); }
   .card:has(> .composer) > .thread {
     overflow-y: auto;
     overscroll-behavior: contain;
-    max-height: calc(100dvh - var(--bottomnav) - 340px);
+    max-height: calc(100dvh - var(--bottomnav) - 400px);
     min-height: 120px;
     padding-bottom: 12px;
   }
   .composer { position: static; padding: 8px 12px 10px; gap: 6px; }
+  /* Short labels so the row fits on the narrowest phones instead of scrolling or cutting a
+     word: "Save search" and "Uploaded only" were most of the overflow. */
+  .composer .select { max-width: 132px; }
+  /* The top bar subtitle truncated mid-word at 320 ("Grounded answers with citati"). Below 400px
+     it is dropped rather than cut. */
+  @media (max-width: 399px) {
+    .topbar-sub, .appbar-sub { display: none; }
+  }
   .composer .textarea { min-height: 40px; }
-  /* One row that scrolls sideways rather than three rows that stack: the wrapping controls were
-     most of the composer's 227px, and its height is what pushed it off the screen. */
-  .composer-controls { gap: 6px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .composer-controls::-webkit-scrollbar { display: none; }
-  .composer-controls > * { flex: none; }
+  /* The controls wrap rather than scrolling sideways: a row that scrolls cuts the last control
+     mid-word, and a shorter label that fits is honest. The composer stays short because its
+     padding, the textarea and the gaps are compact here, not because controls are hidden. */
+  .composer-controls { gap: 6px; flex-wrap: wrap; }
 }
 
 /* ============================== breakpoints ============================== */
