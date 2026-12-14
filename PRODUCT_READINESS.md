@@ -205,3 +205,35 @@ place.
 - **Not yet verified live.** The tests are 107 passed, 7 skipped against the local stores. The
   Postgres path is covered by the parity test and by nothing else, exactly as the rest of the
   Postgres store is, so the first live check of a minted link is owed after the next deploy.
+
+## CI is blocked on a credential, not missing (14 Dec 2026, 08:23 IST)
+
+`.github/workflows/ci.yml` exists in the working copy and is deliberately **untracked**. The push
+token in use has no `workflow` scope, so any push containing that file is refused outright:
+
+    remote: refusing to allow a Personal Access Token to create or update workflow
+    `.github/workflows/ci.yml` without `workflow` scope
+
+The batch that shipped at 02:51Z was rewritten to exclude that one path for this reason, which
+changed every SHA in it. The file is listed in `.git/info/exclude` so a future `git add -A` cannot
+sweep it into a batch and fail the push again.
+
+So the row is: **CI BLOCKED on a workflow-scoped GitHub credential**, which is the user's decision
+to grant, not a work item here. Nothing about the tests depends on it: the suite runs locally and
+against real Postgres, and the artifact scan runs locally.
+
+## P1 sharing: the API is verified on the deployment (14 Dec 2026, 08:23 IST)
+
+The backend deployed `db689e7` (Render deploy `dep-dcflj9h42hec738hq3f0`, live 2026-12-14T02:52:24Z,
+health 200) and the share routes answer on it:
+
+| Probe | Result | What it proves |
+| --- | --- | --- |
+| `GET /api/reports/1/shares` | 403 | the route exists and refuses a request that owns nothing |
+| `GET /api/documents/x/shares` | 404 | a document id that is not a document is not a share target |
+| `DELETE /api/shares/shg-x` | 405 | the route exists and rejects the wrong method |
+| `POST /api/reports/999999/share` | 403 with the standard refusal body | minting a link for a report that does not exist says nothing about whether it exists |
+
+The frontend that shows a share link is **not deployed**: Vercel refused the build with
+`api-deployments-free-per-day` (100 records per rolling 24 hours, account-wide, `remaining: 0`,
+reset 2026-12-15T02:52:37Z). Live dashboard is still 724dcba.

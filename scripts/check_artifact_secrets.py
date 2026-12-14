@@ -78,7 +78,7 @@ PLANTED: list[tuple[str, str]] = [
     ("jwt", _key("eyJhbGciOiJIUzI1NiJ9", ".eyJzdWIiOiIxMjM0NTY3ODkwIn0", ".dozjgNryP4J3jVmNHl0w5NXgL0n3I9Pl")),
     ("private-key-block", _key("-----BEGIN ", "RSA PRIVATE KEY", "-----")),
     ("postgres-uri-with-password", _key("postgres", "://app:S3cr3tPassw0rd", "@db.host.internal:5432/prodintel")),
-    ("supabase-service-role", _key("role=", "service_role")),
+    ("supabase-service-role", _key("role=", "service", "_role")),
 ]
 
 # A value is treated as a template only when one of these sits within PLACEHOLDER_WINDOW
