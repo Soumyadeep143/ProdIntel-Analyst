@@ -163,3 +163,20 @@ tests create only rows labelled `test-share-*` and delete them afterwards. The t
 is `test_prodintel_sharelinks` on the app's own server, created with `CREATE DATABASE` plus
 `CREATE EXTENSION vector`. It is named `test_` so nobody mistakes it for a production resource, holds nothing but
 test rows, and should not be dropped while the Postgres tests depend on it for somewhere to run.
+
+## Fresh-environment checks (14 Dec 2026, 08:43 IST)
+
+Three failure modes a dev environment hides, checked once rather than inferred:
+
+1. **Health path.** `/health` exists in the app (route at `app/main.py`) and answers 200 on the
+   deployed instance: `curl https://prodintel-analyst.onrender.com/health` → 200. Render's
+   `healthCheckPath` is unset for this service, and the image's own `HEALTHCHECK` probes
+   `http://127.0.0.1:8000/health`, so the path the host would probe is the one that exists.
+2. **Undeclared dependencies.** A fresh virtualenv with only the declared requirements installed
+   imports the app and serves `/health` (`/tmp/venvcheck`, install 6.2 s, `IMPORT OK`, health 200).
+   One nuance worth keeping: `app/store_pg.py` imports `psycopg_pool`, which is satisfied by the
+   `pool` extra on `psycopg` and by nothing else. Dropping that extra would break the app at import
+   on the Postgres path, so the extra is load-bearing rather than decorative.
+3. **Package discovery.** Not applicable here and checked rather than assumed: the image installs
+   `requirements.txt`, copies `app/`, and runs `uvicorn app.main:app`. Nothing does `pip install .`,
+   so there is no package discovery to configure.
