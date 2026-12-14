@@ -115,3 +115,36 @@ Fixed the signal to `.kv dd` (keeping the old selectors as fallbacks). System no
 That is the second time tonight a check has reported a failure that was the check's own fault, the
 first being the blocked-API artefact. Both had the same shape: the check's idea of "the thing
 worked" did not match the thing, and the number it printed was read as a statement about the page.
+
+## Overlapping controls, fixed (14 Dec 2026, 16:43 IST)
+
+The defect: interactive elements overlapping at 8 of 12 viewports on the Ask view, up to 100%, and
+an "OpenAPI docs" link 95x19 on every viewport. Two layout causes, both real:
+
+1. **The composer was sticky.** A sticky element whose natural position is below the fold is
+   pulled up over the content above it, so on a phone the composer covered the example-question
+   buttons: 100% at 360x800, 97% at 390x844, 90% at 375x812, 81% at 320x568, 73% at 414x896.
+   Fixed by putting the composer back in normal flow below 1024px, where it covers nothing and
+   the page scrolls to reach it. Clipping the scrollport instead would have made the
+   saved-evidence and saved-searches cards below it unreachable, which is why it was not done.
+2. **The fixed bottom nav sat over the scrolling page.** At 768x1024 and 820x1180 that put the
+   Saved searches reload button under the nav (95% and 100%). Fixed by making the shell own the
+   viewport below 1024px, with the content scrolling inside a scrollport that ends above the nav.
+3. **The footer link was undersized.** `.footnote a` was 19px tall; it now has a 24px minimum with
+   padding, so it measures 100x24 on every viewport.
+
+**Measured after the fix**, at all twelve viewports: **0 overlaps**, **0 undersized targets**, and
+the full viewport audit still passes every check on Ask (no horizontal overflow, no console
+errors, no failed requests, data loaded, nothing hidden behind a reveal).
+
+**One correction to the measurement itself**, stated because it changes the numbers. Overlap is
+now computed on the visible part of each element, clipped by any scrolling ancestor, and touch
+targets on the element's own box. Before that, the numbers counted pixels clipped by the
+scrollport, which is how a control half below the fold reads as "undersized" and how content
+behind an opaque bar reads as "overlapping". The pre-fix numbers above are the raw ones, so the
+improvement is not an artefact of the metric: the composer overlaps were between two fully visible
+elements, and so were the nav ones.
+
+`qa/overlap-audit.mjs` is the repeatable check:
+
+    BASE=http://localhost:5199 VIEWS=ask,overview VPS=320x568,390x844,768x1024,1440x900 node qa/overlap-audit.mjs

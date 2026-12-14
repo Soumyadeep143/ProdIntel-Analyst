@@ -743,7 +743,40 @@ button.health-row:hover { background: rgba(151, 168, 194, 0.05); }
   font-size: var(--fs-xs);
   color: var(--text-4);
 }
-.footnote a { color: var(--text-3); }
+.footnote a {
+  color: var(--text-3);
+  /* 19px tall was under the 24px minimum touch target on every viewport. */
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 4px;
+}
+
+/* Below the desktop breakpoint the shell owns the viewport and the content scrolls inside
+   it. With the page itself scrolling, the fixed bottom nav sat on top of whatever happened to
+   be underneath it: at 768x1024 and 820x1180 that was the Saved searches reload button, and on
+   a phone the sticky composer covered the example-question buttons above it. Both are overlaps
+   a person sees, so the scrollport now ends above the nav and the thread reserves the space the
+   composer sticks over. */
+@media (max-width: 1023px) {
+  .shell { height: 100dvh; overflow: hidden; }
+  .main { height: calc(100dvh - var(--bottomnav)); min-height: 0; }
+  .content {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: 16px;
+  }
+  /* The composer sits in normal flow at the end of the thread. Sticky was the wrong tool: an
+     element whose natural position is below the fold gets pulled up over the content above it,
+     which on a phone meant the composer covered the example-question buttons by up to 100%. In
+     flow it covers nothing, the page still scrolls to reach it, and the saved-evidence and
+     saved-searches cards below it stay reachable, which clipping the scrollport would have
+     broken. */
+  .composer { position: static; padding-bottom: 12px; }
+  .thread { padding-bottom: 12px; }
+}
 
 /* ============================== breakpoints ============================== */
 
