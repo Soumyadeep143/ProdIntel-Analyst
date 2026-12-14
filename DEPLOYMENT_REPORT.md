@@ -112,3 +112,27 @@ old vectors were never overwritten, so nothing is lost and no re-embed is needed
   dashboard.
 - Data: nothing in this project has ever run a destructive migration. Every schema change is
   additive (`ALTER TABLE ... ADD COLUMN`), and the re-embed writes to a second column.
+
+## The artifact Vercel would ship, built locally (14 Dec 2026, 07:53 IST)
+
+The account's deployment allowance (`api-deployments-free-per-day`, 100 records per 24 hours
+across the whole account) makes pushing a guessing game, so the build is now produced locally
+instead. `vercel link` wrote `.vercel/project.json` for `prj_hzovdiX3UsM1baAJnc3eloxDJ6so` and
+created no deployment; `vercel pull --environment=production` then `vercel build --prod` built
+the real artifact into `.vercel/output` in 868 ms, spending no deployment record.
+
+What that artifact is, for the next comparison after a deploy:
+
+- `.vercel/output/static/index.html` references `assets/index-szzOjDHx.js` and
+  `assets/index-Bc5JHtGf.css`; `.vercel/output` is 796 KB in total.
+- The bundle has the production API base baked in: `https://prodintel-analyst.onrender.com`.
+
+That last fact sets a limit on local verification, and it is the same one that produced the false
+Ask regression. Serving the prebuilt artifact locally cannot load data, because the deployed API
+does not allow a local origin and the artifact has no way to point elsewhere. So:
+
+- **UI and behaviour** are verified against a build made with an explicit local API base
+  (`VITE_API_BASE_URL=http://127.0.0.1:<port>`), which is the same code and the same Vite build,
+  differing only in the injected base.
+- **The shipped artifact** is verified structurally here (build succeeds, output present, the
+  bundle and stylesheet names recorded above) and functionally only once deployed.
