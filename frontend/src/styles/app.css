@@ -761,6 +761,10 @@ button.health-row:hover { background: rgba(151, 168, 194, 0.05); }
 @media (max-width: 1023px) {
   .shell { height: 100dvh; overflow: hidden; }
   .main { height: calc(100dvh - var(--bottomnav)); min-height: 0; }
+  /* The bars are fixed chrome, not flexible content: as flex items they shrank from the
+     declared 60px to 41px the moment the view's content grew, so the whole page jumped 19px
+     on load (measured CLS 0.91 at 412x823). Only .content may take or give height. */
+  .appbar, .topbar { flex: 0 0 auto; }
   .content {
     flex: 1 1 auto;
     min-height: 0;
@@ -790,6 +794,9 @@ button.health-row:hover { background: rgba(151, 168, 194, 0.05); }
      it is dropped rather than cut. */
   @media (max-width: 399px) {
     .topbar-sub, .appbar-sub { display: none; }
+    /* The bar keeps its 60px height only for the subtitle it no longer shows: without it the
+       bar is 44px, which gives the composer back the room its last control row needs. */
+    .appbar { height: 44px; }
   }
   .composer .textarea { min-height: 40px; }
   /* The controls wrap rather than scrolling sideways: a row that scrolls cuts the last control
