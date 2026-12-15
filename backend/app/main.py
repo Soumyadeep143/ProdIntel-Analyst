@@ -447,6 +447,13 @@ def reindex_document(doc_id: str):
     }
 
 
+class ShareRequest(BaseModel):
+    """How long the link lives, and a note for the owner's own list. Nothing else."""
+
+    ttl_hours: Optional[int] = Field(default=None, ge=1, le=720)
+    label: Optional[str] = Field(default=None, max_length=120)
+
+
 @app.post("/api/documents/{doc_id}/share", tags=["Documents"],
           summary="Mint a share link for one document")
 def share_document(doc_id: str, request: Request, payload: Optional[ShareRequest] = None):
@@ -684,13 +691,6 @@ def delete_saved_evidence(evidence_id: str):
 # the same body on purpose: a caller cannot use the difference to learn that a report exists.
 REPORT_REFUSAL = {"detail": "This report is not available to this request."}
 LINK_REFUSAL = {"detail": "This link is not valid. It may have expired or been revoked."}
-
-
-class ShareRequest(BaseModel):
-    """How long the link lives, and a note for the owner's own list. Nothing else."""
-
-    ttl_hours: Optional[int] = Field(default=None, ge=1, le=720)
-    label: Optional[str] = Field(default=None, max_length=120)
 
 
 def _grants(scope: str, target_id: str) -> tuple:
