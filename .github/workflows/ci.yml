@@ -1,0 +1,83 @@
+# Continuous integration for ProdIntel Analyst.
+#
+# Two jobs, because the two halves fail in different ways. The backend job runs the suite
+# against a real Postgres with pgvector rather than skipping the database tests: the store,
+# the migrations and the share-link clock are the parts a SQLite run cannot exercise, and
+# TEST_DATABASE_URL is what those tests wait for.
+#
+# Nothing here needs a secret. The suite stubs the model call, so no GROQ_API_KEY is read.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests (Python 3.11, Postgres 16 + pgvector)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: prodintel_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/prodintel_test
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+      - name: No credential compiled into the served bundle
+        run: python scripts/check_artifact_secrets.py
+      - name: Backend tests, with the Postgres store tests executing
+        working-directory: backend
+        run: python -m pytest -q -rs
+      - name: Fail if the Postgres tests skipped
+        working-directory: backend
+        run: |
+          python -m pytest -q -rs > /tmp/pytest.txt 2>&1 || true
+          if grep -qi "TEST_DATABASE_URL is not set" /tmp/pytest.txt; then
+            echo "::error::the Postgres tests skipped; the database tests must run in CI"
+            exit 1
+          fi
+
+  frontend:
+    name: Frontend lint, tests and build (Node 20)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
